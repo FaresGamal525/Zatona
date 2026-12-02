@@ -288,4 +288,68 @@ def generate_quiz(
         return _call_quiz_api(concepts, per_concept=per_concept)
     except Exception:
         return _get_mock_quiz(concepts, per_concept=per_concept)
-        
+
+
+def _fallback_margin_note(wrong_ans: str, correct_ans: str, source_text: str) -> str:
+    clean_source = " ".join((source_text or "").split())
+    snippet = clean_source[:140] + ("..." if len(clean_source) > 140 else "")
+    line1 = f"الإجابة الصحيحة هي ({correct_ans}) بدلاً من ({wrong_ans})."
+    line2 = f"راجع المرجع: {snippet}" if snippet else "راجع شرح المفهوم في المحاضرة لتثبيت الفكرة."
+    return f"{line1}\n{line2}"
+
+
+def generate_margin_note(
+    question: str,
+    wrong_ans: str,
+    correct_ans: str,
+    source_text: str,
+) -> str:
+    fallback = _fallback_margin_note(wrong_ans, correct_ans, source_text)
+    if not (question or "").strip() and not (source_text or "").strip():
+        return fallback
+
+    prompt = (
+        "Write a concise study margin note in Arabic in 2 short lines max.\n"
+        "Explain briefly why the student's wrong answer is incorrect compared to the correct answer "
+        "based strictly on the source text.\n"
+        f"Question: {question}\n"
+        f"Wrong answer: {wrong_ans}\n"
+        f"Correct answer: {correct_ans}\n"
+        f"Source text: {(source_text or '')[:1500]}"
+    )
+
+    try:
+        client = _get_client()
+        model_name = _get_model_name()
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+        )
+
+        text = (getattr(response, "text", None) or "").strip()
+        if not text:
+            return fallback
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return "\n".join(lines[:2]) if lines else fallback
+    except Exception:
+        return fallback
+
+
+def confidence_priority(is_correct: bool, confidence: str | None) -> int:
+    conf = (confidence or "").strip().lower()
+    ...
+    if not is_correct and conf == "sure":
+        return 1
+    if not is_correct and conf in {"unsure", "guess"}:
+        return 2
+    if is_correct and conf == "guess":
+        return 3
+    return 4
+def sort_by_confidence_priority(items: list[dict]) -> list[dict]:
+    return sorted(
+        items,
+        key=lambda item: confidence_priority(
+            bool(item.get("is_correct")),
+            item.get("confidence"),
+        ),
+    )
