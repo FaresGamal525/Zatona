@@ -181,15 +181,10 @@ def classify_blocks_into_concepts(
     blocks: list[dict[str, Any]],
     use_mock: bool = False,
 ) -> list[dict[str, Any]]:
-    if use_mock:
-        return _get_mock_classification(blocks)
-
     try:
         return _call_classification_api(blocks)
-    except Exception:
-        return _get_mock_classification(blocks)
-
-
+    except Exception as e:
+        raise RuntimeError(f"Classification failed: {e}") from e
 def _validate_quiz_questions(
     questions_data: list[dict[str, Any]],
     concepts: list[dict[str, Any]],
@@ -281,15 +276,14 @@ def generate_quiz(
     if not concepts:
         return []
 
-    if use_mock:
-        return _get_mock_quiz(concepts, per_concept=per_concept)
+    last_error = None
+    for _ in range(2):
+        try:
+            return _call_quiz_api(concepts, per_concept=per_concept)
+        except Exception as e:
+            last_error = e
 
-    try:
-        return _call_quiz_api(concepts, per_concept=per_concept)
-    except Exception:
-        return _get_mock_quiz(concepts, per_concept=per_concept)
-
-
+    raise RuntimeError(f"Gemini quiz generation failed: {last_error}") from last_error
 def _fallback_margin_note(wrong_ans: str, correct_ans: str, source_text: str) -> str:
     clean_source = " ".join((source_text or "").split())
     snippet = clean_source[:140] + ("..." if len(clean_source) > 140 else "")
@@ -337,7 +331,6 @@ def generate_margin_note(
 
 def confidence_priority(is_correct: bool, confidence: str | None) -> int:
     conf = (confidence or "").strip().lower()
-    ...
     if not is_correct and conf == "sure":
         return 1
     if not is_correct and conf in {"unsure", "guess"}:
