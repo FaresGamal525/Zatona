@@ -1,0 +1,8 @@
+﻿streamlit
+pymupdf
+weasyprint
+jinja2
+google-genai
+python-dotenv
+psycopg2-binary
+qrcode[pil]
