@@ -7,7 +7,6 @@ block cropping to PNG images, and error-rate heatmap rendering using PyMuPDF.
 
 from __future__ import annotations
 
-import logging
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -17,8 +16,6 @@ from statistics import median
 from typing import Any
 
 import pymupdf
-
-logger = logging.getLogger(__name__)
 
 if hasattr(pymupdf, "no_recommend_layout"):
     pymupdf.no_recommend_layout()
@@ -93,12 +90,6 @@ def extract_blocks(pdf_path: str | Path) -> tuple[int, list[dict[str, Any]]]:
         PermissionError: If the PDF is password-protected / encrypted.
         PDFExtractionError: If PyMuPDF fails to open or read the PDF file.
     """
-    total_pages, merged_items = _extract_raw_blocks(pdf_path)
-    return total_pages, _serialize_blocks(merged_items)
-
-
-def _extract_raw_blocks(pdf_path: str | Path) -> tuple[int, list[_RawBlock]]:
-    """Internal extraction pipeline returning total_pages and ordered/merged _RawBlock items."""
     path = _validate_pdf_path(pdf_path)
 
     try:
@@ -116,34 +107,28 @@ def _extract_raw_blocks(pdf_path: str | Path) -> tuple[int, list[_RawBlock]]:
     repeated_edges = _find_repeated_edge_texts(raw_items, total_pages)
     body_font_size = _estimate_body_font_size(raw_items)
 
-    merged_items: list[_RawBlock] = []
-    for page_items in _group_by_page(raw_items, repeated_edges):
+    blocks: list[dict[str, Any]] = []
+    pages_grouped = _group_by_page(raw_items, repeated_edges)
+
+    for page_items in pages_grouped:
         ordered = _order_page_blocks(page_items)
-        for item in _merge_titles_with_paragraphs(ordered, body_font_size):
-            x0, y0, x1, y1 = (round(v, 2) for v in item.bbox)
-            if x1 <= x0 or y1 <= y0:
-                continue
-            merged_items.append(item)
+        merged = _merge_titles_with_paragraphs(ordered, body_font_size)
+        for item in merged:
+            blocks.append(
+                {
+                    "block_index": len(blocks),
+                    "page_num": item.page_num,
+                    "bbox": [
+                        round(item.bbox[0], 2),
+                        round(item.bbox[1], 2),
+                        round(item.bbox[2], 2),
+                        round(item.bbox[3], 2),
+                    ],
+                    "text": item.text,
+                }
+            )
 
-    return total_pages, merged_items
-
-
-def _serialize_blocks(items: list[_RawBlock]) -> list[dict[str, Any]]:
-    """Serialize internal _RawBlock items into the public 4-key block contract."""
-    return [
-        {
-            "block_index": idx,
-            "page_num": item.page_num,
-            "bbox": [
-                round(item.bbox[0], 2),
-                round(item.bbox[1], 2),
-                round(item.bbox[2], 2),
-                round(item.bbox[3], 2),
-            ],
-            "text": item.text,
-        }
-        for idx, item in enumerate(items)
-    ]
+    return total_pages, blocks
 
 
 def crop_block_to_image(
@@ -1167,6 +1152,34 @@ def _unique_output_path(
     return candidate
 
 
+def _get_table_bboxes_by_page(
+    pdf_path: Path,
+) -> dict[int, list[tuple[float, float, float, float]]]:
+    """Return detected table bounding boxes grouped by 1-based page number."""
+    by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    with pymupdf.open(pdf_path) as doc:
+        for idx, page in enumerate(doc):
+            page_num = idx + 1
+            tables = _extract_table_blocks(
+                page, page_num, float(page.rect.height), float(page.rect.width)
+            )
+            if tables:
+                by_page[page_num] = [t.bbox for t in tables]
+    return by_page
+
+
+def _is_table_block(
+    blk: dict[str, Any],
+    page_table_bboxes: list[tuple[float, float, float, float]],
+) -> bool:
+    """Return True if an extracted block corresponds to a table on its page."""
+    if blk["text"] in {"[Image]", "[Drawing]"} or not page_table_bboxes:
+        return False
+    bb = blk["bbox"]
+    blk_rect = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+    return any(_bbox_iou(blk_rect, tb) >= 0.85 for tb in page_table_bboxes)
+
+
 def process_uploaded_pdf(
     pdf_path: str | Path,
     crops_dir: str | Path = CROPS_DIR,
@@ -1175,32 +1188,27 @@ def process_uploaded_pdf(
     """Run extraction, crop all detected images, drawings, and tables, and render heatmap."""
     source = Path(pdf_path)
     stem = _sanitize_file_stem(source)
-    total_pages, raw_blocks = _extract_raw_blocks(source)
-    extracted_blocks = _serialize_blocks(raw_blocks)
+    total_pages, extracted_blocks = extract_blocks(source)
+    table_bboxes_by_page = _get_table_bboxes_by_page(source)
 
     images_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     drawings_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     tables_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     blocks_to_crop: list[tuple[dict[str, Any], str]] = []
 
-    kind_to_tag = {
-        "image": "img",
-        "drawing": "draw",
-        "table": "table",
-    }
-    for raw_item, blk in zip(raw_blocks, extracted_blocks):
-        pno = raw_item.page_num
-        if raw_item.kind == "image":
+    for blk in extracted_blocks:
+        pno = blk["page_num"]
+        if blk["text"] == "[Image]":
             images_per_page[pno] += 1
-        elif raw_item.kind == "drawing":
+            blocks_to_crop.append((blk, "img"))
+        elif blk["text"] == "[Drawing]":
             drawings_per_page[pno] += 1
-        elif raw_item.kind == "table":
+            blocks_to_crop.append((blk, "draw"))
+        elif _is_table_block(blk, table_bboxes_by_page.get(pno, [])):
             tables_per_page[pno] += 1
+            blocks_to_crop.append((blk, "table"))
 
-        if raw_item.kind in kind_to_tag:
-            blocks_to_crop.append((blk, kind_to_tag[raw_item.kind]))
-
-    warnings = _diagnose_unplaceable_images(source, raw_blocks)
+    warnings = _diagnose_unplaceable_images(source, extracted_blocks)
 
     if not blocks_to_crop and extracted_blocks:
         blocks_to_crop.append((extracted_blocks[0], "block"))
@@ -1212,30 +1220,14 @@ def process_uploaded_pdf(
             stem,
             f"p{blk['page_num']}_{kind_tag}_{blk['block_index']}",
         )
-        try:
-            crop_paths.append(
-                crop_block_to_image(
-                    source,
-                    blk["page_num"],
-                    blk["bbox"],
-                    crop_dest,
-                )
+        crop_paths.append(
+            crop_block_to_image(
+                source,
+                blk["page_num"],
+                blk["bbox"],
+                crop_dest,
             )
-        except (
-            FileNotFoundError,
-            IsADirectoryError,
-            PermissionError,
-            ValueError,
-            TypeError,
-            PDFExtractionError,
-            OSError,
-        ) as exc:
-            msg = (
-                f"Failed to crop {kind_tag} block {blk['block_index']} "
-                f"on page {blk['page_num']}: {exc}"
-            )
-            logger.warning(msg)
-            warnings.append(msg)
+        )
 
     heatmap_file: str | None = None
     if extracted_blocks:
@@ -1277,12 +1269,12 @@ def process_uploaded_pdf(
 
 
 def _diagnose_unplaceable_images(
-    pdf_path: Path, raw_blocks: list[_RawBlock]
+    pdf_path: Path, extracted_blocks: list[dict[str, Any]]
 ) -> list[str]:
     """Detect pages whose /Resources list images but content streams fail to decode."""
     warnings: list[str] = []
     extracted_img_pages = {
-        item.page_num for item in raw_blocks if item.kind == "image"
+        b["page_num"] for b in extracted_blocks if b["text"] == "[Image]"
     }
     try:
         with pymupdf.open(pdf_path) as doc:
@@ -1291,16 +1283,12 @@ def _diagnose_unplaceable_images(
                 res_images = page.get_images(full=True)
                 if res_images and page_num not in extracted_img_pages:
                     if len(page.read_contents()) == 0:
-                        msg = (
+                        warnings.append(
                             f"Page {page_num}: /Resources lists {len(res_images)} image(s), "
                             "but the page content stream is empty or corrupted (cannot be decoded/placed)."
                         )
-                        logger.warning(msg)
-                        warnings.append(msg)
-    except (pymupdf.FileDataError, RuntimeError, OSError, ValueError) as exc:
-        msg = f"Could not inspect unplaceable image resources in '{pdf_path}': {exc}"
-        logger.warning(msg)
-        warnings.append(msg)
+    except Exception:
+        pass
     return warnings
 
 
