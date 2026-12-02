@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ title | default("ملخص مذاكرة") }}</title>
+  <style>
+    @font-face {
+      font-family: "Cairo";
+      src: url("fonts/Cairo-Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+    }
+
+    @font-face {
+      font-family: "Cairo";
+      src: url("fonts/Cairo-Bold.ttf") format("truetype");
+      font-weight: 700;
+      font-style: normal;
+    }
+
+    @page {
+      size: A4 portrait;
+      margin: 20mm 16mm 22mm 16mm;
+
+      @top-right {
+        content: "{{ title | default('ملخص مذاكرة') }}";
+        font-family: "Cairo", sans-serif;
+        font-size: 9.5pt;
+        color: #64748b;
+      }
+
+      @bottom-center {
+        content: "صفحة " counter(page) " من " counter(pages);
+        font-family: "Cairo", sans-serif;
+        font-size: 9.5pt;
+        color: #475569;
+      }
+    }
+
+    @page :first {
+      @top-right { content: none; }
+    }
+
+    body {
+      font-family: "Cairo", sans-serif;
+      direction: rtl;
+      text-align: right;
+      color: #0f172a;
+      background-color: #ffffff;
+      font-size: 11pt;
+      line-height: 1.75;
+      margin: 0;
+      padding: 0;
+    }
+
+    .cover-page {
+      page-break-after: always;
+      padding: 28px 24px;
+      border: 2px solid #1e3a8a;
+      border-radius: 12px;
+      background: #f8fafc;
+    }
+
+    .cover-title {
+      font-size: 24pt;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 0 0 12px 0;
+    }
+
+    .cover-subtitle {
+      font-size: 13pt;
+      color: #334155;
+      margin: 0 0 20px 0;
+    }
+
+    .section {
+      margin-bottom: 22px;
+    }
+
+    .section-title {
+      font-size: 15pt;
+      font-weight: 700;
+      color: #1e3a8a;
+      border-right: 4px solid #1e3a8a;
+      padding-right: 10px;
+      margin: 0 0 12px 0;
+      page-break-after: avoid;
+    }
+
+    .item-card {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      break-inside: avoid;
+    }
+
+    .item-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .item-heading {
+      font-size: 12pt;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .page-tag {
+      font-size: 9pt;
+      font-weight: 700;
+      color: #1e3a8a;
+      background-color: #eff6ff;
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+
+    .snippet-box {
+      margin-top: 10px;
+      text-align: center;
+    }
+
+    .snippet-box img {
+      max-width: 100%;
+      max-height: 250px;
+      height: auto;
+    }
+
+    .margin-note {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background-color: #fffbeb;
+      border-right: 3px solid #d97706;
+      font-size: 10pt;
+      color: #78350f;
+    }
+  </style>
+</head>
+<body>
+  <div class="cover-page">
+    <h1 class="cover-title">{{ title | default("ملخص المراجعة النهائية") }}</h1>
+    {% if subtitle %}
+      <p class="cover-subtitle">{{ subtitle }}</p>
+    {% endif %}
+    {% if course_name %}
+      <p><strong>المادة:</strong> {{ course_name }}</p>
+    {% endif %}
+    {% if generated_at %}
+      <p><strong>التاريخ:</strong> {{ generated_at }}</p>
+    {% endif %}
+  </div>
+
+  {% for section in sections %}
+    <section class="section">
+      <h2 class="section-title">{{ section.title }}</h2>
+
+      {% for item in section["items"] %}
+        <article class="item-card">
+          <div class="item-header">
+            <h3 class="item-heading">{{ item.heading | default("نقطة مراجعة") }}</h3>
+            {% if item.page_number %}
+              <span class="page-tag">صفحة {{ item.page_number }}</span>
+            {% endif %}
+          </div>
+
+          {% if item.summary %}
+            <p>{{ item.summary }}</p>
+          {% endif %}
+
+          {% if item.bullets %}
+            <ul>
+              {% for b in item.bullets %}
+                <li>{{ b }}</li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+
+          {% if item.image_path %}
+            <div class="snippet-box">
+              <img src="{{ item.image_path }}" alt="{{ item.heading | default('مقتطف') }}" />
+            </div>
+          {% endif %}
+
+          {% if item.margin_note %}
+            <div class="margin-note">
+              <strong>ملاحظة هامشية:</strong> {{ item.margin_note }}
+            </div>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </section>
+  {% endfor %}
+</body>
+</html>
