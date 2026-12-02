@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
+
 <head>
   <meta charset="UTF-8" />
   <title>{{ title | default("ملخص مذاكرة") }}</title>
@@ -10,6 +11,9 @@
       font-weight: 400;
       font-style: normal;
     }
+
+
+
 
     @font-face {
       font-family: "Cairo";
@@ -38,7 +42,9 @@
     }
 
     @page :first {
-      @top-right { content: none; }
+      @top-right {
+        content: none;
+      }
     }
 
     body {
@@ -139,59 +145,61 @@
     }
   </style>
 </head>
+
 <body>
   <div class="cover-page">
     <h1 class="cover-title">{{ title | default("ملخص المراجعة النهائية") }}</h1>
     {% if subtitle %}
-      <p class="cover-subtitle">{{ subtitle }}</p>
+    <p class="cover-subtitle">{{ subtitle }}</p>
     {% endif %}
     {% if course_name %}
-      <p><strong>المادة:</strong> {{ course_name }}</p>
+    <p><strong>المادة:</strong> {{ course_name }}</p>
     {% endif %}
     {% if generated_at %}
-      <p><strong>التاريخ:</strong> {{ generated_at }}</p>
+    <p><strong>التاريخ:</strong> {{ generated_at }}</p>
     {% endif %}
   </div>
 
   {% for section in sections %}
-    <section class="section">
-      <h2 class="section-title">{{ section.title }}</h2>
+  <section class="section">
+    <h2 class="section-title">{{ section.title }}</h2>
 
-      {% for item in section["items"] %}
-        <article class="item-card">
-          <div class="item-header">
-            <h3 class="item-heading">{{ item.heading | default("نقطة مراجعة") }}</h3>
-            {% if item.page_number %}
-              <span class="page-tag">صفحة {{ item.page_number }}</span>
-            {% endif %}
-          </div>
+    {% for item in section["items"] %}
+    <article class="item-card">
+      <div class="item-header">
+        <h3 class="item-heading">{{ item.heading | default("نقطة مراجعة") }}</h3>
+        {% if item.page_number %}
+        <span class="page-tag">صفحة {{ item.page_number }}</span>
+        {% endif %}
+      </div>
 
-          {% if item.summary %}
-            <p>{{ item.summary }}</p>
-          {% endif %}
+      {% if item.summary %}
+      <p>{{ item.summary }}</p>
+      {% endif %}
 
-          {% if item.bullets %}
-            <ul>
-              {% for b in item.bullets %}
-                <li>{{ b }}</li>
-              {% endfor %}
-            </ul>
-          {% endif %}
+      {% if item.bullets %}
+      <ul>
+        {% for b in item.bullets %}
+        <li>{{ b }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
 
-          {% if item.image_path %}
-            <div class="snippet-box">
-              <img src="{{ item.image_path }}" alt="{{ item.heading | default('مقتطف') }}" />
-            </div>
-          {% endif %}
+      {% if item.image_path %}
+      <div class="snippet-box">
+        <img src="{{ item.image_path }}" alt="{{ item.heading | default('مقتطف') }}" />
+      </div>
+      {% endif %}
 
-          {% if item.margin_note %}
-            <div class="margin-note">
-              <strong>ملاحظة هامشية:</strong> {{ item.margin_note }}
-            </div>
-          {% endif %}
-        </article>
-      {% endfor %}
-    </section>
+      {% if item.margin_note %}
+      <div class="margin-note">
+        <strong>ملاحظة هامشية:</strong> {{ item.margin_note }}
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
   {% endfor %}
 </body>
+
 </html>
