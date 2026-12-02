@@ -1,10 +1,17 @@
 import streamlit as st
-import tempfile
 from pathlib import Path
 
-from pdf_slicer import extract_blocks
+from pdf_slicer import (
+    CROPS_DIR,
+    OUTPUTS_DIR,
+    UPLOADS_DIR,
+    crop_block_to_image,
+    extract_blocks,
+    render_heatmap,
+)
 from ai_engine import (
     classify_blocks_into_concepts,
+    generate_margin_note,
     generate_quiz,
 )
 
@@ -23,12 +30,17 @@ st.set_page_config(
 defaults = {
     "page": "Home",
     "lecture_name": None,
+    "pdf_path": None,
     "total_pages": 0,
     "blocks": [],
     "concepts": [],
+    "concept_crops": {},
     "questions": [],
     "quiz_generated": False,
     "quiz_answers": {},
+    "quiz_results": {},
+    "compiled_pdf_path": None,
+    "heatmap_paths": {},
     "analysis_done": False,
 }
 
@@ -43,121 +55,127 @@ def reset_lecture():
     """Clear the previous lecture data."""
 
     st.session_state.lecture_name = None
+    st.session_state.pdf_path = None
     st.session_state.total_pages = 0
     st.session_state.blocks = []
     st.session_state.concepts = []
+    st.session_state.concept_crops = {}
     st.session_state.questions = []
     st.session_state.quiz_generated = False
     st.session_state.quiz_answers = {}
+    st.session_state.quiz_results = {}
+    st.session_state.compiled_pdf_path = None
+    st.session_state.heatmap_paths = {}
     st.session_state.analysis_done = False
+
+
+def _save_uploaded_pdf(uploaded_file) -> Path:
+    """Persist the uploaded PDF in storage/uploads for slicing and heatmaps."""
+
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(uploaded_file.name).name
+    dest_path = UPLOADS_DIR / safe_name
+    dest_path.write_bytes(uploaded_file.getvalue())
+    return dest_path
 
 
 def analyze_lecture(uploaded_file, use_mock=True):
     """
-    Save the uploaded PDF temporarily,
-    extract its blocks, and classify them into concepts.
+    Save the uploaded PDF, extract its blocks,
+    and classify them into concepts.
     """
 
-    temp_path = None
+    saved_path = _save_uploaded_pdf(uploaded_file)
 
-    try:
-        # Save uploaded PDF to a temporary file.
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=".pdf"
-        ) as temp_file:
+    # Call Omar's PDF extraction function.
+    total_pages, blocks = extract_blocks(saved_path)
 
-            temp_file.write(uploaded_file.getvalue())
-            temp_path = Path(temp_file.name)
-
-        # Call Omar's PDF extraction function.
-        total_pages, blocks = extract_blocks(temp_path)
-
-        if not blocks:
-            raise ValueError(
-                "No content could be extracted from this PDF."
-            )
-
-        # Keep meaningful text blocks for AI classification.
-        text_blocks = []
-
-        ignored_labels = {
-            "[image]",
-            "[drawing]",
-            "[table]",
-            "[picture]",
-        }
-
-        for block in blocks:
-
-            text = str(block.get("text", "")).strip()
-
-            if not text:
-                continue
-
-            if text.lower() in ignored_labels:
-                continue
-
-            text_blocks.append(block)
-
-        if not text_blocks:
-            raise ValueError(
-                "No readable text was found. "
-                "The PDF may contain scanned images only."
-            )
-
-        # Call Abdelsalam's AI classification function.
-        concepts = classify_blocks_into_concepts(
-            text_blocks,
-            use_mock=use_mock
+    if not blocks:
+        raise ValueError(
+            "No content could be extracted from this PDF."
         )
 
-        # Build a map to connect block indexes with their text.
-        blocks_map = {
-            int(block["block_index"]): block
-            for block in text_blocks
-        }
+    # Keep meaningful text blocks for AI classification.
+    text_blocks = []
 
-        # Add extra information to every concept.
-        for index, concept in enumerate(concepts, start=1):
+    ignored_labels = {
+        "[image]",
+        "[drawing]",
+        "[table]",
+        "[picture]",
+    }
 
-            concept["concept_id"] = index
+    for block in blocks:
 
-            related_blocks = []
+        text = str(block.get("text", "")).strip()
 
-            for block_index in concept.get("block_indices", []):
+        if not text:
+            continue
 
-                block = blocks_map.get(int(block_index))
+        if text.lower() in ignored_labels:
+            continue
 
-                if block:
-                    related_blocks.append(block)
+        text_blocks.append(block)
 
-            concept["context_text"] = "\n".join(
-                block.get("text", "")
-                for block in related_blocks
-            )
+    if not text_blocks:
+        raise ValueError(
+            "No readable text was found. "
+            "The PDF may contain scanned images only."
+        )
 
-            concept["pages"] = sorted({
-                block.get("page_num", 1)
-                for block in related_blocks
-            })
+    # Call Abdelsalam's AI classification function.
+    concepts = classify_blocks_into_concepts(
+        text_blocks,
+        use_mock=use_mock
+    )
 
-        # Save results in Streamlit session state.
-        st.session_state.lecture_name = uploaded_file.name
-        st.session_state.total_pages = total_pages
-        st.session_state.blocks = blocks
-        st.session_state.concepts = concepts
-        st.session_state.questions = []
-        st.session_state.quiz_generated = False
-        st.session_state.quiz_answers = {}
-        st.session_state.analysis_done = True
+    # Build a map to connect block indexes with their text.
+    blocks_map = {
+        int(block["block_index"]): block
+        for block in text_blocks
+    }
 
-        return True
+    # Add extra information to every concept.
+    for index, concept in enumerate(concepts, start=1):
 
-    finally:
-        # Delete the temporary file after extraction.
-        if temp_path and temp_path.exists():
-            temp_path.unlink(missing_ok=True)
+        concept["concept_id"] = index
+
+        related_blocks = []
+
+        for block_index in concept.get("block_indices", []):
+
+            block = blocks_map.get(int(block_index))
+
+            if block:
+                related_blocks.append(block)
+
+        concept["context_text"] = "\n".join(
+            block.get("text", "")
+            for block in related_blocks
+        )
+
+        concept["pages"] = sorted({
+            block.get("page_num", 1)
+            for block in related_blocks
+        })
+        concept["related_blocks"] = related_blocks
+
+    # Save results in Streamlit session state.
+    st.session_state.lecture_name = uploaded_file.name
+    st.session_state.pdf_path = str(saved_path)
+    st.session_state.total_pages = total_pages
+    st.session_state.blocks = blocks
+    st.session_state.concepts = concepts
+    st.session_state.concept_crops = {}
+    st.session_state.questions = []
+    st.session_state.quiz_generated = False
+    st.session_state.quiz_answers = {}
+    st.session_state.quiz_results = {}
+    st.session_state.compiled_pdf_path = None
+    st.session_state.heatmap_paths = {}
+    st.session_state.analysis_done = True
+
+    return True
 
 
 def show_concepts():
@@ -198,6 +216,123 @@ def show_concepts():
                     "No source text available."
                 )
             )
+
+            concept_id = concept.get("concept_id")
+            crop_path = st.session_state.concept_crops.get(concept_id)
+            if crop_path and Path(crop_path).exists():
+                st.image(crop_path, caption=f"PDF Snippet - {concept.get('concept_name', 'Concept')}")
+
+
+def _crop_concept_snippet(concept: dict) -> str | None:
+    """Crop the first representative PDF block for a concept and cache its path."""
+
+    concept_id = concept.get("concept_id")
+    cached = st.session_state.concept_crops.get(concept_id)
+    if cached and Path(cached).exists():
+        return cached
+
+    pdf_path = st.session_state.pdf_path
+    related_blocks = concept.get("related_blocks") or []
+    if not pdf_path or not Path(pdf_path).exists() or not related_blocks:
+        return None
+
+    first_block = related_blocks[0]
+    page_num = int(first_block.get("page_num", 1))
+    bbox = first_block.get("bbox")
+    if not bbox:
+        return None
+
+    CROPS_DIR.mkdir(parents=True, exist_ok=True)
+    stem = Path(pdf_path).stem.replace(" ", "_")
+    out_path = CROPS_DIR / f"{stem}_concept_{concept_id}_p{page_num}.png"
+    crop_str = crop_block_to_image(pdf_path, page_num, bbox, out_path)
+    st.session_state.concept_crops[concept_id] = crop_str
+    return crop_str
+
+
+def _compute_concept_error_rates() -> dict[int, float]:
+    """Compute per-concept error rate (0.0 to 1.0) from recorded quiz answers."""
+
+    stats: dict[int, list[bool]] = {}
+    for result in st.session_state.quiz_results.values():
+        cid = result.get("concept_id")
+        if cid is not None:
+            stats.setdefault(int(cid), []).append(bool(result.get("is_correct")))
+
+    rates: dict[int, float] = {}
+    for cid, outcomes in stats.items():
+        wrong_count = sum(1 for ok in outcomes if not ok)
+        rates[cid] = wrong_count / len(outcomes) if outcomes else 0.0
+    return rates
+
+
+def _build_study_guide_data(
+    title: str,
+    subtitle: str,
+    course_name: str,
+    include_crops: bool = True,
+    include_margin_notes: bool = True,
+) -> dict:
+    """Build the dictionary expected by pdf_compiler.compile_study_guide_pdf."""
+
+    wrong_by_concept: dict[int, dict] = {}
+    for res in st.session_state.quiz_results.values():
+        if not res.get("is_correct"):
+            cid = res.get("concept_id")
+            if cid is not None and int(cid) not in wrong_by_concept:
+                wrong_by_concept[int(cid)] = res
+
+    items = []
+    for concept in st.session_state.concepts:
+        cid = concept.get("concept_id")
+        pages = concept.get("pages") or []
+        page_number = pages[0] if pages else None
+
+        context_lines = [
+            line.strip()
+            for line in (concept.get("context_text") or "").splitlines()
+            if line.strip()
+        ]
+        bullets = context_lines[:4]
+
+        image_uri = None
+        if include_crops:
+            crop_path = _crop_concept_snippet(concept)
+            if crop_path and Path(crop_path).exists():
+                image_uri = Path(crop_path).resolve().as_uri()
+
+        margin_note = None
+        if include_margin_notes and cid is not None and int(cid) in wrong_by_concept:
+            wrong = wrong_by_concept[int(cid)]
+            margin_note = generate_margin_note(
+                wrong.get("question", ""),
+                wrong.get("wrong_ans", ""),
+                wrong.get("correct_ans", ""),
+                concept.get("context_text", ""),
+            )
+
+        items.append(
+            {
+                "heading": concept.get("concept_name", f"مفهوم {cid}"),
+                "page_number": page_number,
+                "summary": concept.get("summary", ""),
+                "bullets": bullets,
+                "image_path": image_uri,
+                "margin_note": margin_note,
+            }
+        )
+
+    return {
+        "title": title,
+        "subtitle": subtitle,
+        "course_name": course_name,
+        "sections": [
+            {
+                "title": "المفاهيم الأساسية والمراجعة",
+                "items": items,
+            }
+        ],
+    }
 
 
 def show_back_button():
@@ -616,8 +751,17 @@ elif st.session_state.page == "Quizzes":
                         )
 
                         correct_index = question["correct_index"]
+                        is_correct = selected_index == correct_index
 
-                        if selected_index == correct_index:
+                        st.session_state.quiz_results[index] = {
+                            "concept_id": question.get("concept_id"),
+                            "is_correct": is_correct,
+                            "question": question.get("question", ""),
+                            "wrong_ans": selected_answer,
+                            "correct_ans": options[correct_index],
+                        }
+
+                        if is_correct:
 
                             st.success("Correct answer!")
 
@@ -636,6 +780,7 @@ elif st.session_state.page == "Quizzes":
                 st.session_state.questions = []
                 st.session_state.quiz_generated = False
                 st.session_state.quiz_answers = {}
+                st.session_state.quiz_results = {}
 
                 st.rerun()
 
@@ -650,11 +795,6 @@ elif st.session_state.page == "Revision Booklet":
 
     st.write("Your personalized revision material.")
 
-    st.info(
-        "PDF Compiler integration will be added "
-        "when Elsayed's pdf_compiler.py is ready."
-    )
-
     if st.session_state.analysis_done:
 
         st.success(
@@ -664,6 +804,75 @@ elif st.session_state.page == "Revision Booklet":
         st.write(
             f"Extracted Concepts: {len(st.session_state.concepts)}"
         )
+
+        default_title = f"ملخص مراجعة: {Path(st.session_state.lecture_name or 'Lecture').stem}"
+        booklet_title = st.text_input(
+            "Booklet Title",
+            value=default_title,
+            key="booklet_title",
+        )
+        booklet_subtitle = st.text_input(
+            "Subtitle",
+            value="ملخص ذكي مولّد تلقائياً من المحاضرة",
+            key="booklet_subtitle",
+        )
+        course_name = st.text_input(
+            "Course Name",
+            value="Zatona Study Guide",
+            key="booklet_course",
+        )
+
+        col_opt1, col_opt2 = st.columns(2)
+        with col_opt1:
+            include_crops = st.checkbox(
+                "Include PDF Snippets (pdf_slicer)",
+                value=True,
+                key="booklet_include_crops",
+            )
+        with col_opt2:
+            include_margin_notes = st.checkbox(
+                "Include AI Margin Notes for Wrong Answers",
+                value=True,
+                key="booklet_include_notes",
+            )
+
+        if st.button("Generate Revision Booklet PDF", key="compile_booklet_btn"):
+            with st.spinner("Slicing PDF snippets and compiling study guide..."):
+                try:
+                    from pdf_compiler import compile_study_guide_pdf
+
+                    data = _build_study_guide_data(
+                        title=booklet_title,
+                        subtitle=booklet_subtitle,
+                        course_name=course_name,
+                        include_crops=include_crops,
+                        include_margin_notes=include_margin_notes,
+                    )
+                    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                    stem = Path(st.session_state.lecture_name or "lecture").stem.replace(" ", "_")
+                    output_pdf = OUTPUTS_DIR / f"{stem}_study_guide.pdf"
+                    compiled_path = compile_study_guide_pdf(data, output_pdf)
+                    st.session_state.compiled_pdf_path = str(compiled_path)
+                    st.success(f"Revision Booklet generated: {compiled_path.name}")
+                except OSError as exc:
+                    st.error(
+                        "WeasyPrint system libraries (GTK3 / libgobject-2.0-0) "
+                        "are missing on this machine, so the PDF could not be rendered. "
+                        f"Details: {exc}"
+                    )
+                except Exception as exc:
+                    st.error(f"PDF Compilation Error: {exc}")
+
+        compiled_pdf = st.session_state.compiled_pdf_path
+        if compiled_pdf and Path(compiled_pdf).exists():
+            with open(compiled_pdf, "rb") as pdf_file:
+                st.download_button(
+                    label="Download Revision Booklet PDF",
+                    data=pdf_file.read(),
+                    file_name=Path(compiled_pdf).name,
+                    mime="application/pdf",
+                    key="download_booklet_btn",
+                )
 
         show_concepts()
 
@@ -707,18 +916,82 @@ elif st.session_state.page == "Smart Learning":
             len(st.session_state.concepts)
         )
 
+        error_rates = _compute_concept_error_rates()
+
         st.write("Concepts detected in your lecture:")
 
         for concept in st.session_state.concepts:
+            cid = concept.get("concept_id")
+            rate = error_rates.get(cid)
+            if rate is not None:
+                st.write(
+                    f"📘 {concept.get('concept_name', 'Concept')} — "
+                    f"Error Rate: {rate * 100:.0f}%"
+                )
+            else:
+                st.write(
+                    f"📘 {concept.get('concept_name', 'Concept')}"
+                )
 
-            st.write(
-                f"📘 {concept.get('concept_name', 'Concept')}"
+        pdf_path = st.session_state.pdf_path
+        if pdf_path and Path(pdf_path).exists() and st.session_state.total_pages > 0:
+            st.divider()
+            st.subheader("PDF Error-Rate Heatmap")
+
+            selected_page = st.number_input(
+                "Select Page Number",
+                min_value=1,
+                max_value=int(st.session_state.total_pages),
+                value=1,
+                step=1,
+                key="heatmap_page_select",
             )
 
-        st.info(
-            "Mastery tracking and weak-concept detection "
-            "will be connected in the next integration stage."
-        )
+            if st.button("Generate Page Heatmap", key="generate_heatmap_btn"):
+                # Map each block on the selected page to its concept error rate.
+                block_error_map: dict[int, float] = {}
+                for concept in st.session_state.concepts:
+                    cid = concept.get("concept_id")
+                    rate = error_rates.get(cid, 0.35)
+                    for b_idx in concept.get("block_indices", []):
+                        block_error_map[int(b_idx)] = rate
+
+                regions = [
+                    {
+                        "bbox": block["bbox"],
+                        "error_rate": block_error_map.get(
+                            int(block["block_index"]), 0.2
+                        ),
+                    }
+                    for block in st.session_state.blocks
+                    if int(block.get("page_num", 0)) == int(selected_page)
+                    and block.get("bbox")
+                ]
+
+                if not regions:
+                    st.warning("No blocks found on this page to highlight.")
+                else:
+                    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                    stem = Path(pdf_path).stem.replace(" ", "_")
+                    out_img = OUTPUTS_DIR / f"{stem}_heatmap_p{int(selected_page)}.png"
+                    try:
+                        rendered_path = render_heatmap(
+                            pdf_path,
+                            int(selected_page),
+                            regions,
+                            out_img,
+                        )
+                        st.session_state.heatmap_paths[int(selected_page)] = rendered_path
+                    except Exception as exc:
+                        st.error(f"Heatmap Error: {exc}")
+
+            cached_heatmap = st.session_state.heatmap_paths.get(int(selected_page))
+            if cached_heatmap and Path(cached_heatmap).exists():
+                st.image(
+                    cached_heatmap,
+                    caption=f"Error Heatmap — Page {int(selected_page)}",
+                    use_container_width=True,
+                )
 
     else:
 
