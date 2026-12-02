@@ -18,6 +18,8 @@ from typing import Any
 
 import pymupdf
 
+
+
 logger = logging.getLogger(__name__)
 
 if hasattr(pymupdf, "no_recommend_layout"):
