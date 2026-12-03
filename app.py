@@ -1,58 +1,1003 @@
 import streamlit as st
-from pdf_slicer import extract_text_from_pdf
-from ai_engine import extract_concepts
+from pathlib import Path
+
+from pdf_slicer import (
+    CROPS_DIR,
+    OUTPUTS_DIR,
+    UPLOADS_DIR,
+    crop_block_to_image,
+    extract_blocks,
+    render_heatmap,
+)
+from ai_engine import (
+    classify_blocks_into_concepts,
+    generate_margin_note,
+    generate_quiz,
+)
+
+
+# ================= PAGE CONFIG =================
 
 st.set_page_config(
-    page_title="Zatona",
+    page_title="Zatona | AI Learning",
     page_icon="📚",
     layout="wide"
 )
 
-st.title("📚 Zatona")
-st.subheader("Your Adaptive Learning Assistant")
 
-st.divider()
+# ================= SESSION STATE =================
 
-st.header("Welcome to Zatona!")
-st.write("Upload your lecture PDF and let Zatona help you study smarter.")
+defaults = {
+    "page": "Home",
+    "lecture_name": None,
+    "pdf_path": None,
+    "total_pages": 0,
+    "blocks": [],
+    "concepts": [],
+    "concept_crops": {},
+    "questions": [],
+    "quiz_generated": False,
+    "quiz_answers": {},
+    "quiz_results": {},
+    "compiled_pdf_path": None,
+    "heatmap_paths": {},
+    "analysis_done": False,
+}
 
-st.subheader("📄 Upload Your Lecture")
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
-uploaded_file = st.file_uploader(
-    "Choose your PDF file",
-    type=["pdf"]
-)
 
-if uploaded_file:
-    st.success(f"File uploaded: {uploaded_file.name}")
+# ================= HELPER FUNCTIONS =================
 
-    if st.button("Analyze Lecture"):
-        with st.spinner("Reading your lecture..."):
-            try:
-                uploaded_file.seek(0)
+def reset_lecture():
+    """Clear the previous lecture data."""
 
-                pages = extract_text_from_pdf(uploaded_file)
+    st.session_state.lecture_name = None
+    st.session_state.pdf_path = None
+    st.session_state.total_pages = 0
+    st.session_state.blocks = []
+    st.session_state.concepts = []
+    st.session_state.concept_crops = {}
+    st.session_state.questions = []
+    st.session_state.quiz_generated = False
+    st.session_state.quiz_answers = {}
+    st.session_state.quiz_results = {}
+    st.session_state.compiled_pdf_path = None
+    st.session_state.heatmap_paths = {}
+    st.session_state.analysis_done = False
 
-                st.success("PDF read successfully!")
 
-                for page in pages:
-                    with st.expander(f"Page {page['page']}"):
-                        st.write(page["text"])
+def _save_uploaded_pdf(uploaded_file) -> Path:
+    """Persist the uploaded PDF in storage/uploads for slicing and heatmaps."""
 
-                concepts = extract_concepts(pages)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(uploaded_file.name).name
+    dest_path = UPLOADS_DIR / safe_name
+    dest_path.write_bytes(uploaded_file.getvalue())
+    return dest_path
 
-                st.subheader("📚 Extracted Concepts")
 
-                if concepts:
-                    for item in concepts:
-                        st.write(
-                            f"Page {item['page']}: {item['concept']}"
+def analyze_lecture(uploaded_file, use_mock=True):
+    """
+    Save the uploaded PDF, extract its blocks,
+    and classify them into concepts.
+    """
+
+    saved_path = _save_uploaded_pdf(uploaded_file)
+
+    # Call Omar's PDF extraction function.
+    total_pages, blocks = extract_blocks(saved_path)
+
+    if not blocks:
+        raise ValueError(
+            "No content could be extracted from this PDF."
+        )
+
+    # Keep meaningful text blocks for AI classification.
+    text_blocks = []
+
+    ignored_labels = {
+        "[image]",
+        "[drawing]",
+        "[table]",
+        "[picture]",
+    }
+
+    for block in blocks:
+
+        text = str(block.get("text", "")).strip()
+
+        if not text:
+            continue
+
+        if text.lower() in ignored_labels:
+            continue
+
+        text_blocks.append(block)
+
+    if not text_blocks:
+        raise ValueError(
+            "No readable text was found. "
+            "The PDF may contain scanned images only."
+        )
+
+    # Call Abdelsalam's AI classification function.
+    concepts = classify_blocks_into_concepts(
+        text_blocks,
+        use_mock=use_mock
+    )
+
+    # Build a map to connect block indexes with their text.
+    blocks_map = {
+        int(block["block_index"]): block
+        for block in text_blocks
+    }
+
+    # Add extra information to every concept.
+    for index, concept in enumerate(concepts, start=1):
+
+        concept["concept_id"] = index
+
+        related_blocks = []
+
+        for block_index in concept.get("block_indices", []):
+
+            block = blocks_map.get(int(block_index))
+
+            if block:
+                related_blocks.append(block)
+
+        concept["context_text"] = "\n".join(
+            block.get("text", "")
+            for block in related_blocks
+        )
+
+        concept["pages"] = sorted({
+            block.get("page_num", 1)
+            for block in related_blocks
+        })
+        concept["related_blocks"] = related_blocks
+
+    # Save results in Streamlit session state.
+    st.session_state.lecture_name = uploaded_file.name
+    st.session_state.pdf_path = str(saved_path)
+    st.session_state.total_pages = total_pages
+    st.session_state.blocks = blocks
+    st.session_state.concepts = concepts
+    st.session_state.concept_crops = {}
+    st.session_state.questions = []
+    st.session_state.quiz_generated = False
+    st.session_state.quiz_answers = {}
+    st.session_state.quiz_results = {}
+    st.session_state.compiled_pdf_path = None
+    st.session_state.heatmap_paths = {}
+    st.session_state.analysis_done = True
+
+    return True
+
+
+def show_concepts():
+
+    concepts = st.session_state.concepts
+
+    if not concepts:
+        st.warning("No concepts found.")
+        return
+
+    st.subheader("Extracted Concepts")
+
+    for concept in concepts:
+
+        pages = concept.get("pages", [])
+
+        page_text = ", ".join(
+            str(page) for page in pages
+        ) if pages else "Unknown"
+
+        with st.expander(
+            f"📘 {concept.get('concept_name', 'Concept')} "
+            f"| Page(s): {page_text}"
+        ):
+
+            st.write(
+                concept.get(
+                    "summary",
+                    "No summary available."
+                )
+            )
+
+            st.markdown("**Lecture Content:**")
+
+            st.write(
+                concept.get(
+                    "context_text",
+                    "No source text available."
+                )
+            )
+
+            concept_id = concept.get("concept_id")
+            crop_path = st.session_state.concept_crops.get(concept_id)
+            if crop_path and Path(crop_path).exists():
+                st.image(crop_path, caption=f"PDF Snippet - {concept.get('concept_name', 'Concept')}")
+
+
+def _crop_concept_snippet(concept: dict) -> str | None:
+    """Crop the first representative PDF block for a concept and cache its path."""
+
+    concept_id = concept.get("concept_id")
+    cached = st.session_state.concept_crops.get(concept_id)
+    if cached and Path(cached).exists():
+        return cached
+
+    pdf_path = st.session_state.pdf_path
+    related_blocks = concept.get("related_blocks") or []
+    if not pdf_path or not Path(pdf_path).exists() or not related_blocks:
+        return None
+
+    first_block = related_blocks[0]
+    page_num = int(first_block.get("page_num", 1))
+    bbox = first_block.get("bbox")
+    if not bbox:
+        return None
+
+    CROPS_DIR.mkdir(parents=True, exist_ok=True)
+    stem = Path(pdf_path).stem.replace(" ", "_")
+    out_path = CROPS_DIR / f"{stem}_concept_{concept_id}_p{page_num}.png"
+    crop_str = crop_block_to_image(pdf_path, page_num, bbox, out_path)
+    st.session_state.concept_crops[concept_id] = crop_str
+    return crop_str
+
+
+def _compute_concept_error_rates() -> dict[int, float]:
+    """Compute per-concept error rate (0.0 to 1.0) from recorded quiz answers."""
+
+    stats: dict[int, list[bool]] = {}
+    for result in st.session_state.quiz_results.values():
+        cid = result.get("concept_id")
+        if cid is not None:
+            stats.setdefault(int(cid), []).append(bool(result.get("is_correct")))
+
+    rates: dict[int, float] = {}
+    for cid, outcomes in stats.items():
+        wrong_count = sum(1 for ok in outcomes if not ok)
+        rates[cid] = wrong_count / len(outcomes) if outcomes else 0.0
+    return rates
+
+
+def _build_study_guide_data(
+    title: str,
+    subtitle: str,
+    course_name: str,
+    include_crops: bool = True,
+    include_margin_notes: bool = True,
+) -> dict:
+    """Build the dictionary expected by pdf_compiler.compile_study_guide_pdf."""
+
+    wrong_by_concept: dict[int, dict] = {}
+    for res in st.session_state.quiz_results.values():
+        if not res.get("is_correct"):
+            cid = res.get("concept_id")
+            if cid is not None and int(cid) not in wrong_by_concept:
+                wrong_by_concept[int(cid)] = res
+
+    items = []
+    for concept in st.session_state.concepts:
+        cid = concept.get("concept_id")
+        pages = concept.get("pages") or []
+        page_number = pages[0] if pages else None
+
+        context_lines = [
+            line.strip()
+            for line in (concept.get("context_text") or "").splitlines()
+            if line.strip()
+        ]
+        bullets = context_lines[:4]
+
+        image_uri = None
+        if include_crops:
+            crop_path = _crop_concept_snippet(concept)
+            if crop_path and Path(crop_path).exists():
+                image_uri = Path(crop_path).resolve().as_uri()
+
+        margin_note = None
+        if include_margin_notes and cid is not None and int(cid) in wrong_by_concept:
+            wrong = wrong_by_concept[int(cid)]
+            margin_note = generate_margin_note(
+                wrong.get("question", ""),
+                wrong.get("wrong_ans", ""),
+                wrong.get("correct_ans", ""),
+                concept.get("context_text", ""),
+            )
+
+        items.append(
+            {
+                "heading": concept.get("concept_name", f"مفهوم {cid}"),
+                "page_number": page_number,
+                "summary": concept.get("summary", ""),
+                "bullets": bullets,
+                "image_path": image_uri,
+                "margin_note": margin_note,
+            }
+        )
+
+    return {
+        "title": title,
+        "subtitle": subtitle,
+        "course_name": course_name,
+        "sections": [
+            {
+                "title": "المفاهيم الأساسية والمراجعة",
+                "items": items,
+            }
+        ],
+    }
+
+
+def show_back_button():
+
+    if st.button("Back to Home", key="back_home"):
+
+        st.session_state.page = "Home"
+        st.rerun()
+
+
+# ================= DESIGN =================
+
+st.markdown("""
+<style>
+
+.stApp {
+    background-color: #F5F7FC;
+}
+
+.block-container {
+    padding: 2rem 3rem;
+}
+
+[data-testid="stSidebar"] {
+    background-color: #142D4E;
+}
+
+[data-testid="stSidebar"] * {
+    color: white;
+}
+
+.hero {
+    background: linear-gradient(120deg, #173B67, #2878D0);
+    padding: 40px;
+    border-radius: 20px;
+    margin-bottom: 30px;
+}
+
+.hero h1 {
+    color: white;
+    font-size: 36px;
+    font-weight: 800;
+}
+
+.hero p {
+    color: #E3EDFF;
+    font-size: 17px;
+}
+
+.metric-card {
+    background-color: white;
+    padding: 25px;
+    border-radius: 18px;
+    border: 1px solid #E2E8F0;
+    min-height: 160px;
+}
+
+.stButton button {
+    background-color: #246BCE;
+    color: white;
+    border: none;
+    border-radius: 12px;
+    min-height: 45px;
+    font-weight: 600;
+    width: 100%;
+}
+
+.stButton button:hover {
+    background-color: #174E9E;
+    color: white;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+# ================= SIDEBAR =================
+
+with st.sidebar:
+
+    st.markdown("# 📚 Zatona")
+
+    st.caption("AI Learning Assistant")
+
+    st.divider()
+
+    if st.button("Home", use_container_width=True):
+        st.session_state.page = "Home"
+        st.rerun()
+
+    if st.button("My Lectures", use_container_width=True):
+        st.session_state.page = "My Lectures"
+        st.rerun()
+
+    if st.button("Quizzes", use_container_width=True):
+        st.session_state.page = "Quizzes"
+        st.rerun()
+
+    if st.button("Revision Booklet", use_container_width=True):
+        st.session_state.page = "Revision Booklet"
+        st.rerun()
+
+    if st.button("Smart Learning", use_container_width=True):
+        st.session_state.page = "Smart Learning"
+        st.rerun()
+
+    st.divider()
+
+    st.caption("AI Settings")
+
+    use_mock = st.checkbox(
+        "Use Mock Mode",
+        value=True,
+        help=(
+            "Mock Mode uses sample AI results without requiring "
+            "a Gemini API key. Turn it off to use Gemini."
+        )
+    )
+
+    if use_mock:
+        st.info("Demo Mode is ON")
+    else:
+        st.info("Gemini AI Mode is ON")
+
+
+# ================= HOME PAGE =================
+
+if st.session_state.page == "Home":
+
+    st.markdown("""
+    <div class="hero">
+        <h1>Welcome to Zatona!</h1>
+        <p>Learn smarter. Understand better. Improve faster.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.subheader("Your Learning Dashboard")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+
+        st.markdown("""
+        <div class="metric-card">
+            <h2>My Lectures</h2>
+            <p>Upload and analyze your lectures.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if st.button("Open My Lectures"):
+            st.session_state.page = "My Lectures"
+            st.rerun()
+
+    with col2:
+
+        st.markdown("""
+        <div class="metric-card">
+            <h2>AI Analysis</h2>
+            <p>Extract important concepts.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if st.button("Open Quizzes"):
+            st.session_state.page = "Quizzes"
+            st.rerun()
+
+    with col3:
+
+        st.markdown("""
+        <div class="metric-card">
+            <h2>Smart Learning</h2>
+            <p>Focus on what you need to improve.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if st.button("Open Smart Learning"):
+            st.session_state.page = "Smart Learning"
+            st.rerun()
+
+    st.divider()
+
+    st.subheader("Upload Your Lecture")
+
+    st.write("Choose your lecture PDF.")
+
+    uploaded_file = st.file_uploader(
+        "Choose your PDF file",
+        type=["pdf"],
+        key="home_upload"
+    )
+
+    if uploaded_file:
+
+        st.success(f"Uploaded: {uploaded_file.name}")
+
+        if st.button("Analyze Lecture", key="home_analyze"):
+
+            with st.spinner(
+                "Extracting PDF content and analyzing concepts..."
+            ):
+
+                try:
+
+                    success = analyze_lecture(
+                        uploaded_file,
+                        use_mock=use_mock
+                    )
+
+                    if success:
+                        st.success(
+                            "Your lecture was analyzed successfully!"
                         )
+
+                except Exception as e:
+
+                    st.error(f"Analysis Error: {e}")
+
+    # Show saved analysis.
+    if st.session_state.analysis_done:
+
+        st.divider()
+
+        st.success(
+            f"Current Lecture: {st.session_state.lecture_name}"
+        )
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.metric(
+                "Total Pages",
+                st.session_state.total_pages
+            )
+
+        with col2:
+            st.metric(
+                "Extracted Concepts",
+                len(st.session_state.concepts)
+            )
+
+        show_concepts()
+
+
+# ================= MY LECTURES =================
+
+elif st.session_state.page == "My Lectures":
+
+    st.title("My Lectures")
+
+    st.write("Upload and manage your lecture files.")
+
+    uploaded_file = st.file_uploader(
+        "Upload a lecture PDF",
+        type=["pdf"],
+        key="lectures_upload"
+    )
+
+    if uploaded_file:
+
+        st.success(f"Uploaded: {uploaded_file.name}")
+
+        if st.button(
+            "Analyze This Lecture",
+            key="lectures_analyze"
+        ):
+
+            with st.spinner("Analyzing your lecture..."):
+
+                try:
+
+                    success = analyze_lecture(
+                        uploaded_file,
+                        use_mock=use_mock
+                    )
+
+                    if success:
+                        st.success(
+                            "Lecture processed successfully!"
+                        )
+
+                except Exception as e:
+
+                    st.error(f"Analysis Error: {e}")
+
+    if st.session_state.analysis_done:
+
+        st.divider()
+
+        st.subheader("Current Lecture")
+
+        st.write(
+            f"**File:** {st.session_state.lecture_name}"
+        )
+
+        st.write(
+            f"**Pages:** {st.session_state.total_pages}"
+        )
+
+        st.write(
+            f"**Concepts:** {len(st.session_state.concepts)}"
+        )
+
+        show_concepts()
+
+        if st.button("Clear Current Lecture"):
+
+            reset_lecture()
+            st.rerun()
+
+    show_back_button()
+
+
+# ================= QUIZZES =================
+
+elif st.session_state.page == "Quizzes":
+
+    st.title("Quizzes")
+
+    st.write("Test your understanding of your lectures.")
+
+    if not st.session_state.analysis_done:
+
+        st.warning(
+            "Please upload and analyze a lecture first."
+        )
+
+    else:
+
+        st.success(
+            f"Lecture: {st.session_state.lecture_name}"
+        )
+
+        if use_mock:
+
+            st.warning(
+                "Mock Mode is ON. These are sample questions "
+                "for testing the interface, not questions "
+                "based on your actual lecture content."
+            )
+
+        if not st.session_state.quiz_generated:
+
+            st.write(
+                "Generate multiple-choice questions "
+                "from your extracted concepts."
+            )
+
+            if st.button("Generate Quiz"):
+
+                with st.spinner("Generating questions..."):
+
+                    try:
+
+                        questions = generate_quiz(
+                            st.session_state.concepts,
+                            per_concept=5,
+                            use_mock=use_mock
+                        )
+
+                        st.session_state.questions = questions
+                        st.session_state.quiz_generated = True
+                        st.session_state.quiz_answers = {}
+
+                        st.success("Quiz generated successfully!")
+
+                        st.rerun()
+
+                    except Exception as e:
+
+                        st.error(f"Quiz Generation Error: {e}")
+
+        else:
+
+            questions = st.session_state.questions
+
+            st.subheader("Your Quiz")
+
+            st.write(
+                f"Total Questions: {len(questions)}"
+            )
+
+            for index, question in enumerate(questions):
+
+                st.markdown("---")
+
+                st.markdown(
+                    f"### Question {index + 1}"
+                )
+
+                st.write(question["question"])
+
+                options = question["options"]
+
+                selected_answer = st.radio(
+                    "Choose your answer:",
+                    options,
+                    key=f"quiz_question_{index}",
+                    index=None
+                )
+
+                if st.button(
+                    "Check Answer",
+                    key=f"check_answer_{index}"
+                ):
+
+                    if selected_answer is None:
+
+                        st.warning(
+                            "Please select an answer first."
+                        )
+
+                    else:
+
+                        selected_index = options.index(
+                            selected_answer
+                        )
+
+                        correct_index = question["correct_index"]
+                        is_correct = selected_index == correct_index
+
+                        st.session_state.quiz_results[index] = {
+                            "concept_id": question.get("concept_id"),
+                            "is_correct": is_correct,
+                            "question": question.get("question", ""),
+                            "wrong_ans": selected_answer,
+                            "correct_ans": options[correct_index],
+                        }
+
+                        if is_correct:
+
+                            st.success("Correct answer!")
+
+                        else:
+
+                            st.error(
+                                "Incorrect answer. "
+                                f"Correct answer: "
+                                f"{options[correct_index]}"
+                            )
+
+            st.divider()
+
+            if st.button("Generate New Quiz"):
+
+                st.session_state.questions = []
+                st.session_state.quiz_generated = False
+                st.session_state.quiz_answers = {}
+                st.session_state.quiz_results = {}
+
+                st.rerun()
+
+    show_back_button()
+
+
+# ================= REVISION BOOKLET =================
+
+elif st.session_state.page == "Revision Booklet":
+
+    st.title("Revision Booklet")
+
+    st.write("Your personalized revision material.")
+
+    if st.session_state.analysis_done:
+
+        st.success(
+            f"Analyzed Lecture: {st.session_state.lecture_name}"
+        )
+
+        st.write(
+            f"Extracted Concepts: {len(st.session_state.concepts)}"
+        )
+
+        default_title = f"ملخص مراجعة: {Path(st.session_state.lecture_name or 'Lecture').stem}"
+        booklet_title = st.text_input(
+            "Booklet Title",
+            value=default_title,
+            key="booklet_title",
+        )
+        booklet_subtitle = st.text_input(
+            "Subtitle",
+            value="ملخص ذكي مولّد تلقائياً من المحاضرة",
+            key="booklet_subtitle",
+        )
+        course_name = st.text_input(
+            "Course Name",
+            value="Zatona Study Guide",
+            key="booklet_course",
+        )
+
+        col_opt1, col_opt2 = st.columns(2)
+        with col_opt1:
+            include_crops = st.checkbox(
+                "Include PDF Snippets (pdf_slicer)",
+                value=True,
+                key="booklet_include_crops",
+            )
+        with col_opt2:
+            include_margin_notes = st.checkbox(
+                "Include AI Margin Notes for Wrong Answers",
+                value=True,
+                key="booklet_include_notes",
+            )
+
+        if st.button("Generate Revision Booklet PDF", key="compile_booklet_btn"):
+            with st.spinner("Slicing PDF snippets and compiling study guide..."):
+                try:
+                    from pdf_compiler import compile_study_guide_pdf
+
+                    data = _build_study_guide_data(
+                        title=booklet_title,
+                        subtitle=booklet_subtitle,
+                        course_name=course_name,
+                        include_crops=include_crops,
+                        include_margin_notes=include_margin_notes,
+                    )
+                    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                    stem = Path(st.session_state.lecture_name or "lecture").stem.replace(" ", "_")
+                    output_pdf = OUTPUTS_DIR / f"{stem}_study_guide.pdf"
+                    compiled_path = compile_study_guide_pdf(data, output_pdf)
+                    st.session_state.compiled_pdf_path = str(compiled_path)
+                    st.success(f"Revision Booklet generated: {compiled_path.name}")
+                except OSError as exc:
+                    st.error(
+                        "WeasyPrint system libraries (GTK3 / libgobject-2.0-0) "
+                        "are missing on this machine, so the PDF could not be rendered. "
+                        f"Details: {exc}"
+                    )
+                except Exception as exc:
+                    st.error(f"PDF Compilation Error: {exc}")
+
+        compiled_pdf = st.session_state.compiled_pdf_path
+        if compiled_pdf and Path(compiled_pdf).exists():
+            with open(compiled_pdf, "rb") as pdf_file:
+                st.download_button(
+                    label="Download Revision Booklet PDF",
+                    data=pdf_file.read(),
+                    file_name=Path(compiled_pdf).name,
+                    mime="application/pdf",
+                    key="download_booklet_btn",
+                )
+
+        show_concepts()
+
+    else:
+
+        st.warning(
+            "Analyze a lecture first to prepare your revision material."
+        )
+
+    show_back_button()
+
+
+# ================= SMART LEARNING =================
+
+elif st.session_state.page == "Smart Learning":
+
+    st.title("Smart Learning")
+
+    st.write("Welcome to your personalized learning space!")
+
+    st.markdown("""
+    <div class="metric-card">
+        <h2>Learn Smarter</h2>
+        <p>
+            Focus on the concepts that need more attention
+            and improve your understanding.
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.subheader("Your Learning Progress")
+
+    if st.session_state.analysis_done:
+
+        st.success(
+            f"Current Lecture: {st.session_state.lecture_name}"
+        )
+
+        st.metric(
+            "Concepts Identified",
+            len(st.session_state.concepts)
+        )
+
+        error_rates = _compute_concept_error_rates()
+
+        st.write("Concepts detected in your lecture:")
+
+        for concept in st.session_state.concepts:
+            cid = concept.get("concept_id")
+            rate = error_rates.get(cid)
+            if rate is not None:
+                st.write(
+                    f"📘 {concept.get('concept_name', 'Concept')} — "
+                    f"Error Rate: {rate * 100:.0f}%"
+                )
+            else:
+                st.write(
+                    f"📘 {concept.get('concept_name', 'Concept')}"
+                )
+
+        pdf_path = st.session_state.pdf_path
+        if pdf_path and Path(pdf_path).exists() and st.session_state.total_pages > 0:
+            st.divider()
+            st.subheader("PDF Error-Rate Heatmap")
+
+            selected_page = st.number_input(
+                "Select Page Number",
+                min_value=1,
+                max_value=int(st.session_state.total_pages),
+                value=1,
+                step=1,
+                key="heatmap_page_select",
+            )
+
+            if st.button("Generate Page Heatmap", key="generate_heatmap_btn"):
+                # Map each block on the selected page to its concept error rate.
+                block_error_map: dict[int, float] = {}
+                for concept in st.session_state.concepts:
+                    cid = concept.get("concept_id")
+                    rate = error_rates.get(cid, 0.35)
+                    for b_idx in concept.get("block_indices", []):
+                        block_error_map[int(b_idx)] = rate
+
+                regions = [
+                    {
+                        "bbox": block["bbox"],
+                        "error_rate": block_error_map.get(
+                            int(block["block_index"]), 0.2
+                        ),
+                    }
+                    for block in st.session_state.blocks
+                    if int(block.get("page_num", 0)) == int(selected_page)
+                    and block.get("bbox")
+                ]
+
+                if not regions:
+                    st.warning("No blocks found on this page to highlight.")
                 else:
-                    st.warning("No concepts found.")
+                    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                    stem = Path(pdf_path).stem.replace(" ", "_")
+                    out_img = OUTPUTS_DIR / f"{stem}_heatmap_p{int(selected_page)}.png"
+                    try:
+                        rendered_path = render_heatmap(
+                            pdf_path,
+                            int(selected_page),
+                            regions,
+                            out_img,
+                        )
+                        st.session_state.heatmap_paths[int(selected_page)] = rendered_path
+                    except Exception as exc:
+                        st.error(f"Heatmap Error: {exc}")
 
-                if not any(page["text"].strip() for page in pages):
-                    st.warning("No text found in this PDF.")
+            cached_heatmap = st.session_state.heatmap_paths.get(int(selected_page))
+            if cached_heatmap and Path(cached_heatmap).exists():
+                st.image(
+                    cached_heatmap,
+                    caption=f"Error Heatmap — Page {int(selected_page)}",
+                    use_container_width=True,
+                )
 
-            except Exception as e:
-                st.error(f"Error reading PDF: {e}")
+    else:
+
+        st.info(
+            "Upload and analyze a lecture to start "
+            "your personalized learning journey."
+        )
+
+    show_back_button()
