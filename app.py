@@ -11,8 +11,10 @@ from pdf_slicer import (
 )
 from ai_engine import (
     classify_blocks_into_concepts,
+    confidence_priority,
     generate_margin_note,
     generate_quiz,
+    sort_by_confidence_priority,
 )
 
 
@@ -250,6 +252,15 @@ def _crop_concept_snippet(concept: dict) -> str | None:
     return crop_str
 
 
+def _get_concept_context(concept_id) -> str:
+    """Return source context_text for a given concept_id."""
+
+    for concept in st.session_state.concepts:
+        if concept.get("concept_id") == concept_id:
+            return concept.get("context_text", "")
+    return ""
+
+
 def _compute_concept_error_rates() -> dict[int, float]:
     """Compute per-concept error rate (0.0 to 1.0) from recorded quiz answers."""
 
@@ -275,14 +286,16 @@ def _build_study_guide_data(
 ) -> dict:
     """Build the dictionary expected by pdf_compiler.compile_study_guide_pdf."""
 
-    wrong_by_concept: dict[int, dict] = {}
-    for res in st.session_state.quiz_results.values():
-        if not res.get("is_correct"):
-            cid = res.get("concept_id")
-            if cid is not None and int(cid) not in wrong_by_concept:
-                wrong_by_concept[int(cid)] = res
+    prioritized_results = sort_by_confidence_priority(
+        list(st.session_state.quiz_results.values())
+    )
+    top_result_by_concept: dict[int, dict] = {}
+    for res in prioritized_results:
+        cid = res.get("concept_id")
+        if cid is not None and int(cid) not in top_result_by_concept:
+            top_result_by_concept[int(cid)] = res
 
-    items = []
+    items_with_priority = []
     for concept in st.session_state.concepts:
         cid = concept.get("concept_id")
         pages = concept.get("pages") or []
@@ -302,25 +315,38 @@ def _build_study_guide_data(
                 image_uri = Path(crop_path).resolve().as_uri()
 
         margin_note = None
-        if include_margin_notes and cid is not None and int(cid) in wrong_by_concept:
-            wrong = wrong_by_concept[int(cid)]
-            margin_note = generate_margin_note(
-                wrong.get("question", ""),
-                wrong.get("wrong_ans", ""),
-                wrong.get("correct_ans", ""),
+        top_res = top_result_by_concept.get(int(cid)) if cid is not None else None
+        if include_margin_notes and top_res and (not top_res.get("is_correct") or top_res.get("confidence") == "guess"):
+            margin_note = top_res.get("margin_note") or generate_margin_note(
+                top_res.get("question", ""),
+                top_res.get("wrong_ans", ""),
+                top_res.get("correct_ans", ""),
                 concept.get("context_text", ""),
             )
 
-        items.append(
-            {
-                "heading": concept.get("concept_name", f"مفهوم {cid}"),
-                "page_number": page_number,
-                "summary": concept.get("summary", ""),
-                "bullets": bullets,
-                "image_path": image_uri,
-                "margin_note": margin_note,
-            }
+        prio = (
+            confidence_priority(
+                bool(top_res.get("is_correct")),
+                top_res.get("confidence"),
+            )
+            if top_res
+            else 4
         )
+        items_with_priority.append(
+            (
+                prio,
+                {
+                    "heading": concept.get("concept_name", f"مفهوم {cid}"),
+                    "page_number": page_number,
+                    "summary": concept.get("summary", ""),
+                    "bullets": bullets,
+                    "image_path": image_uri,
+                    "margin_note": margin_note,
+                },
+            )
+        )
+
+    items = [item for _, item in sorted(items_with_priority, key=lambda pair: pair[0])]
 
     return {
         "title": title,
@@ -733,6 +759,13 @@ elif st.session_state.page == "Quizzes":
                     index=None
                 )
 
+                confidence = st.radio(
+                    "How confident are you?",
+                    ["sure", "unsure", "guess"],
+                    horizontal=True,
+                    key=f"quiz_confidence_{index}",
+                )
+
                 if st.button(
                     "Check Answer",
                     key=f"check_answer_{index}"
@@ -752,26 +785,39 @@ elif st.session_state.page == "Quizzes":
 
                         correct_index = question["correct_index"]
                         is_correct = selected_index == correct_index
+                        cid = question.get("concept_id")
+
+                        margin_note = None
+                        if not is_correct or confidence == "guess":
+                            margin_note = generate_margin_note(
+                                question.get("question", ""),
+                                selected_answer,
+                                options[correct_index],
+                                _get_concept_context(cid),
+                            )
 
                         st.session_state.quiz_results[index] = {
-                            "concept_id": question.get("concept_id"),
+                            "concept_id": cid,
                             "is_correct": is_correct,
+                            "confidence": confidence,
+                            "priority": confidence_priority(is_correct, confidence),
                             "question": question.get("question", ""),
                             "wrong_ans": selected_answer,
                             "correct_ans": options[correct_index],
+                            "margin_note": margin_note,
                         }
 
-                        if is_correct:
-
-                            st.success("Correct answer!")
-
-                        else:
-
-                            st.error(
-                                "Incorrect answer. "
-                                f"Correct answer: "
-                                f"{options[correct_index]}"
-                            )
+                saved_result = st.session_state.quiz_results.get(index)
+                if saved_result:
+                    if saved_result["is_correct"]:
+                        st.success("Correct answer!")
+                    else:
+                        st.error(
+                            "Incorrect answer. "
+                            f"Correct answer: {saved_result['correct_ans']}"
+                        )
+                    if saved_result.get("margin_note"):
+                        st.info(f"📝 AI Margin Note:\n{saved_result['margin_note']}")
 
             st.divider()
 
@@ -932,6 +978,33 @@ elif st.session_state.page == "Smart Learning":
                 st.write(
                     f"📘 {concept.get('concept_name', 'Concept')}"
                 )
+
+        if st.session_state.quiz_results:
+            st.divider()
+            st.subheader("Prioritized Review Queue (AI Confidence Analysis)")
+
+            priority_labels = {
+                1: "🔴 High Priority (Wrong + Sure)",
+                2: "🟠 Medium Priority (Wrong + Unsure/Guess)",
+                3: "🟡 Review Guess (Correct + Guess)",
+                4: "🟢 Mastered (Correct + Sure)",
+            }
+
+            ordered_results = sort_by_confidence_priority(
+                list(st.session_state.quiz_results.values())
+            )
+            for item in ordered_results:
+                prio = confidence_priority(
+                    bool(item.get("is_correct")),
+                    item.get("confidence"),
+                )
+                label = priority_labels.get(prio, "Review")
+                with st.expander(f"{label} — {item.get('question', '')[:80]}"):
+                    st.write(f"**Your Answer:** {item.get('wrong_ans', '')}")
+                    st.write(f"**Correct Answer:** {item.get('correct_ans', '')}")
+                    st.write(f"**Confidence:** {item.get('confidence', 'N/A')}")
+                    if item.get("margin_note"):
+                        st.info(f"📝 AI Margin Note:\n{item['margin_note']}")
 
         pdf_path = st.session_state.pdf_path
         if pdf_path and Path(pdf_path).exists() and st.session_state.total_pages > 0:
