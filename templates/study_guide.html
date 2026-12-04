@@ -12,6 +12,9 @@
       font-style: normal;
     }
 
+
+
+
     @font-face {
       font-family: "Cairo";
       src: url("fonts/Cairo-Bold.ttf") format("truetype");
@@ -32,13 +35,9 @@
     }
 
     @page :first {
-      @bottom-center {
+      @top-right {
         content: none;
       }
-    }
-
-    * {
-      box-sizing: border-box;
     }
 
     body {
@@ -196,82 +195,56 @@
 </head>
 
 <body>
-  <section class="cover">
-    <h1 dir="auto">{{ doc_title or title or "دليل المراجعة" }}</h1>
-    {% if student_name %}
-    <div class="subtitle" dir="auto">الطالب: {{ student_name }}</div>
-    {% elif subtitle %}
-    <div class="subtitle" dir="auto">{{ subtitle }}</div>
+  <div class="cover-page">
+    <h1 class="cover-title">{{ title | default("ملخص المراجعة النهائية") }}</h1>
+    {% if subtitle %}
+    <p class="cover-subtitle">{{ subtitle }}</p>
     {% endif %}
-    <div class="meta">
-      {% if course_name %}
-      <div><strong>المقرر / المشروع:</strong> <span dir="auto">{{ course_name }}</span></div>
-      {% endif %}
-      {% if generated_at %}
-      <div><strong>تاريخ التوليد:</strong> {{ generated_at }}</div>
-      {% endif %}
-    </div>
-  </section>
+    {% if course_name %}
+    <p><strong>المادة:</strong> {{ course_name }}</p>
+    {% endif %}
+    {% if generated_at %}
+    <p><strong>التاريخ:</strong> {{ generated_at }}</p>
+    {% endif %}
+  </div>
 
-  {% set secs = sections or revision_sections or [] %}
-  {% for sec in secs %}
+  {% for section in sections %}
   <section class="section">
-    <div class="section-header">
-      <h2 class="section-title" dir="auto">{{ sec.get("title") or sec.get("concept_name") or "قسم مراجعة" }}</h2>
-      <div class="section-meta">
-        {% if sec.get("concept_id") %}<span dir="auto">المفهوم: {{ sec.get("concept_id") }}</span>{% endif %}
-        {% if sec.get("status") %}<span dir="auto">الحالة: {{ sec.get("status") }}</span>{% endif %}
-        {% if sec.get("mastery_score") is not none %}<span>الإتقان: {{ sec.get("mastery_score") }}%</span>{% endif %}
-      </div>
-    </div>
+    <h2 class="section-title">{{ section.title }}</h2>
 
-    {% set crops_list = sec.get("crops") or [] %}
-    {% if crops_list %}
-    <div class="crops-grid">
-      {% for crop in crops_list %}
-      {% set crop_path = crop.get("path") if crop is mapping else crop %}
-      {% set crop_page = crop.get("page_num") if crop is mapping else none %}
-      {% if crop_path %}
-      <div class="crop-card">
-        {% if crop_page is not none %}
-        <div class="page-ref">رقم صفحة: {{ crop_page }}</div>
+    {% for item in section["items"] %}
+    <article class="item-card">
+      <div class="item-header">
+        <h3 class="item-heading">{{ item.heading | default("نقطة مراجعة") }}</h3>
+        {% if item.page_number %}
+        <span class="page-tag">صفحة {{ item.page_number }}</span>
         {% endif %}
-        <img class="crop-img" src="{{ crop_path }}" alt="قصاصة صفحة {{ crop_page or '' }}" />
       </div>
-      {% endif %}
-      {% endfor %}
-    </div>
-    {% endif %}
 
-    {% set items_list = sec.get("items") or [] %}
-    {% for item in items_list %}
-    <div class="item">
-      {% if item.get("heading") %}
-      <div class="heading" dir="auto">{{ item.get("heading") }}</div>
+      {% if item.summary %}
+      <p>{{ item.summary }}</p>
       {% endif %}
-      {% if item.get("page_number") is not none %}
-      <div class="page-ref">رقم صفحة: {{ item.get("page_number") }}</div>
-      {% endif %}
-      {% if item.get("summary") %}
-      <p class="summary" dir="auto">{{ item.get("summary") }}</p>
-      {% endif %}
-      {% set bullets_list = item.get("bullets") or [] %}
-      {% if bullets_list %}
+
+      {% if item.bullets %}
       <ul>
-        {% for b in bullets_list %}
-        <li dir="auto">{{ b }}</li>
+        {% for b in item.bullets %}
+        <li>{{ b }}</li>
         {% endfor %}
       </ul>
       {% endif %}
-      {% if item.get("margin_note") %}
-      <div class="margin-note" dir="auto"><strong>ملاحظة هامش:</strong> {{ item.get("margin_note") }}</div>
-      {% endif %}
-    </div>
-    {% endfor %}
 
-    {% set notes_list = sec.get("margin_notes") or [] %}
-    {% for note in notes_list %}
-    <div class="margin-note" dir="auto"><strong>ملاحظة هامش:</strong> {{ note }}</div>
+      {% if item.image_path %}
+      <div class="snippet-box">
+        <img src="{{ item.image_path }}" alt="{{ item.heading | default('مقتطف') }}" />
+      </div>
+      {% endif %}
+
+      {% if item.margin_note %}
+      <div class="margin-note">
+        <strong>ملاحظة هامشية:</strong> {{ item.margin_note }}
+      </div>
+      {% endif %}
+    </article>
     {% endfor %}
   </section>
   {% endfor %}
