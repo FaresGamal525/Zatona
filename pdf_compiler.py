@@ -7,6 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 
 
+# spacing / layout check
 def compile_study_guide(
     student_name: str,
     doc_title: str,
