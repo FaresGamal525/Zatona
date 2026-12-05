@@ -1,5 +1,9 @@
+import os
 import streamlit as st
 from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from pdf_slicer import (
     CROPS_DIR,
@@ -16,6 +20,7 @@ from ai_engine import (
     generate_quiz,
     sort_by_confidence_priority,
 )
+import db_manager
 
 
 # ================= PAGE CONFIG =================
@@ -31,6 +36,9 @@ st.set_page_config(
 
 defaults = {
     "page": "Home",
+    "student_id": None,
+    "doc_id": None,
+    "quiz_id": None,
     "lecture_name": None,
     "pdf_path": None,
     "total_pages": 0,
@@ -53,9 +61,100 @@ for key, value in defaults.items():
 
 # ================= HELPER FUNCTIONS =================
 
+def _is_db_connected() -> bool:
+    """Return True if PostgreSQL is reachable via db_manager."""
+
+    try:
+        with db_manager.get_connection():
+            return True
+    except Exception:
+        return False
+
+
+def _load_document_from_db(doc: dict) -> None:
+    """Load a previously saved document and its concepts/blocks from PostgreSQL."""
+
+    doc_id = int(doc["doc_id"])
+    db_concepts = db_manager.get_concepts(doc_id)
+
+    all_blocks: list[dict] = []
+    formatted_concepts: list[dict] = []
+    for c in db_concepts:
+        c_blocks = c.get("blocks") or []
+        all_blocks.extend(c_blocks)
+        formatted_concepts.append(
+            {
+                "concept_id": int(c["concept_id"]),
+                "concept_name": c["concept_name"],
+                "summary": "",
+                "block_indices": [int(b["block_index"]) for b in c_blocks],
+                "context_text": "\n".join(b.get("text", "") for b in c_blocks),
+                "pages": sorted({int(b.get("page_num", 1)) for b in c_blocks}),
+                "related_blocks": c_blocks,
+            }
+        )
+
+    st.session_state.doc_id = doc_id
+    st.session_state.quiz_id = None
+    st.session_state.lecture_name = doc.get("title") or Path(doc.get("file_path", "Lecture")).name
+    st.session_state.pdf_path = doc.get("file_path")
+    st.session_state.total_pages = int(doc.get("total_pages") or 0)
+    st.session_state.blocks = all_blocks
+    st.session_state.concepts = formatted_concepts
+    st.session_state.concept_crops = {}
+    st.session_state.questions = []
+    st.session_state.quiz_generated = False
+    st.session_state.quiz_answers = {}
+    st.session_state.quiz_results = {}
+    st.session_state.compiled_pdf_path = None
+    st.session_state.heatmap_paths = {}
+    st.session_state.analysis_done = True
+
+    student_id = st.session_state.student_id
+    if student_id:
+        try:
+            with db_manager.get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT
+                            q.concept_id,
+                            q.question_text,
+                            q.correct_answer,
+                            qo.option_text,
+                            qa.is_correct,
+                            qa.confidence,
+                            qa.margin_note
+                        FROM quiz_answers qa
+                        JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
+                        JOIN questions q ON q.question_id = qa.question_id
+                        LEFT JOIN question_options qo ON qo.option_id = qa.selected_option_id
+                        WHERE qz.student_id = %s AND qz.doc_id = %s
+                        ORDER BY qa.answered_at DESC, qa.answer_id DESC
+                        """,
+                        (student_id, doc_id),
+                    )
+                    for idx, row in enumerate(cur.fetchall()):
+                        cid, q_text, corr_ans, sel_ans, is_corr, conf, m_note = row
+                        st.session_state.quiz_results[f"db_{idx}"] = {
+                            "concept_id": int(cid),
+                            "is_correct": bool(is_corr),
+                            "confidence": conf,
+                            "priority": confidence_priority(bool(is_corr), conf),
+                            "question": q_text or "",
+                            "wrong_ans": sel_ans or "",
+                            "correct_ans": corr_ans or "",
+                            "margin_note": m_note,
+                        }
+        except Exception:
+            pass
+
+
 def reset_lecture():
     """Clear the previous lecture data."""
 
+    st.session_state.doc_id = None
+    st.session_state.quiz_id = None
     st.session_state.lecture_name = None
     st.session_state.pdf_path = None
     st.session_state.total_pages = 0
@@ -162,7 +261,32 @@ def analyze_lecture(uploaded_file, use_mock=True):
         })
         concept["related_blocks"] = related_blocks
 
+    doc_id = None
+    if _is_db_connected():
+        try:
+            doc_id = db_manager.save_document_structure(
+                title=uploaded_file.name,
+                file_path=str(saved_path),
+                total_pages=total_pages,
+                concepts_with_blocks=[
+                    {
+                        "concept_name": c.get("concept_name", f"Concept {i}"),
+                        "is_approved": True,
+                        "blocks": c.get("related_blocks") or [],
+                    }
+                    for i, c in enumerate(concepts, start=1)
+                ],
+                student_id=st.session_state.student_id,
+            )
+            saved_concepts = db_manager.get_concepts(doc_id)
+            for local_c, db_c in zip(concepts, saved_concepts):
+                local_c["concept_id"] = int(db_c["concept_id"])
+        except Exception:
+            doc_id = None
+
     # Save results in Streamlit session state.
+    st.session_state.doc_id = doc_id
+    st.session_state.quiz_id = None
     st.session_state.lecture_name = uploaded_file.name
     st.session_state.pdf_path = str(saved_path)
     st.session_state.total_pages = total_pages
@@ -295,6 +419,25 @@ def _build_study_guide_data(
         if cid is not None and int(cid) not in top_result_by_concept:
             top_result_by_concept[int(cid)] = res
 
+    db_notes_by_concept: dict[int, str] = {}
+    if (
+        _is_db_connected()
+        and st.session_state.student_id
+        and st.session_state.doc_id
+    ):
+        try:
+            rev_data = db_manager.get_revision_data(
+                st.session_state.student_id,
+                st.session_state.doc_id,
+            )
+            for sec in rev_data.get("sections", []):
+                w_cid = sec.get("concept_id")
+                for wa in sec.get("margin_notes", []):
+                    if w_cid is not None and wa.get("margin_note") and int(w_cid) not in db_notes_by_concept:
+                        db_notes_by_concept[int(w_cid)] = wa["margin_note"]
+        except Exception:
+            pass
+
     items_with_priority = []
     for concept in st.session_state.concepts:
         cid = concept.get("concept_id")
@@ -316,13 +459,16 @@ def _build_study_guide_data(
 
         margin_note = None
         top_res = top_result_by_concept.get(int(cid)) if cid is not None else None
-        if include_margin_notes and top_res and (not top_res.get("is_correct") or top_res.get("confidence") == "guess"):
-            margin_note = top_res.get("margin_note") or generate_margin_note(
-                top_res.get("question", ""),
-                top_res.get("wrong_ans", ""),
-                top_res.get("correct_ans", ""),
-                concept.get("context_text", ""),
-            )
+        if include_margin_notes:
+            if top_res and (not top_res.get("is_correct") or top_res.get("confidence") == "guess"):
+                margin_note = top_res.get("margin_note") or generate_margin_note(
+                    top_res.get("question", ""),
+                    top_res.get("wrong_ans", ""),
+                    top_res.get("correct_ans", ""),
+                    concept.get("context_text", ""),
+                )
+            elif cid is not None and int(cid) in db_notes_by_concept:
+                margin_note = db_notes_by_concept[int(cid)]
 
         prio = (
             confidence_priority(
@@ -469,19 +615,68 @@ with st.sidebar:
 
     st.caption("AI Settings")
 
+    has_ai_key = any(
+        os.getenv(k)
+        for k in (
+            "GEMINI_API_KEY",
+            "GEMINI_API_KEYS",
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "XAI_API_KEY",
+        )
+    )
+
     use_mock = st.checkbox(
         "Use Mock Mode",
-        value=True,
+        value=not has_ai_key,
         help=(
             "Mock Mode uses sample AI results without requiring "
-            "a Gemini API key. Turn it off to use Gemini."
+            "an API key. Turn it off to use real AI."
         )
     )
 
     if use_mock:
         st.info("Demo Mode is ON")
     else:
-        st.info("Gemini AI Mode is ON")
+        active_chain = os.getenv("AI_PROVIDER_CHAIN", "gemini")
+        active_model = os.getenv("OPENAI_MODEL") or os.getenv("GEMINI_MODEL", "default")
+        st.info(f"AI Mode is ON ({active_chain}: {active_model})")
+
+    st.divider()
+    st.caption("Database (PostgreSQL)")
+
+    db_connected = _is_db_connected()
+    if db_connected:
+        st.success("PostgreSQL Connected")
+        try:
+            students = db_manager.get_students()
+        except Exception:
+            students = []
+
+        if students:
+            student_labels = {
+                f"{s['name']} (#{s['student_id']})": int(s["student_id"])
+                for s in students
+            }
+            selected_label = st.selectbox(
+                "Active Student",
+                list(student_labels.keys()),
+                key="sidebar_student_select",
+            )
+            st.session_state.student_id = student_labels[selected_label]
+        else:
+            st.session_state.student_id = None
+            st.warning("No students found. Initialize DB below.")
+    else:
+        st.warning("DB Offline (Session Mode)")
+
+    if st.button("Initialize DB (database.sql)", key="init_db_btn", use_container_width=True):
+        try:
+            db_manager.init_db()
+            st.success("Database initialized from database.sql!")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"DB Init Error: {exc}")
 
 
 # ================= HOME PAGE =================
@@ -610,6 +805,29 @@ elif st.session_state.page == "My Lectures":
 
     st.write("Upload and manage your lecture files.")
 
+    if _is_db_connected():
+        try:
+            saved_docs = db_manager.get_documents()
+        except Exception:
+            saved_docs = []
+
+        if saved_docs:
+            st.subheader("Saved Lectures in Database")
+            doc_options = {
+                f"#{d['doc_id']} — {d['title']} ({d['total_pages']} pages)": d
+                for d in saved_docs
+            }
+            selected_doc_label = st.selectbox(
+                "Choose a saved lecture to load:",
+                list(doc_options.keys()),
+                key="saved_doc_select",
+            )
+            if st.button("Load Selected Lecture", key="load_saved_doc_btn"):
+                _load_document_from_db(doc_options[selected_doc_label])
+                st.success("Lecture loaded from PostgreSQL!")
+                st.rerun()
+            st.divider()
+
     uploaded_file = st.file_uploader(
         "Upload a lecture PDF",
         type=["pdf"],
@@ -706,6 +924,13 @@ elif st.session_state.page == "Quizzes":
                 "from your extracted concepts."
             )
 
+            quiz_type = st.selectbox(
+                "Quiz Stage",
+                ["pre_revision", "post_revision"],
+                format_func=lambda x: "Pre-Revision (Diagnostic)" if x == "pre_revision" else "Post-Revision (After Study)",
+                key="quiz_type_select",
+            )
+
             if st.button("Generate Quiz"):
 
                 with st.spinner("Generating questions..."):
@@ -718,6 +943,54 @@ elif st.session_state.page == "Quizzes":
                             use_mock=use_mock
                         )
 
+                        quiz_id = None
+                        if (
+                            _is_db_connected()
+                            and st.session_state.doc_id
+                            and st.session_state.student_id
+                        ):
+                            try:
+                                db_payload = [
+                                    {**q, "is_approved": True}
+                                    for q in questions
+                                ]
+                                db_manager.save_questions(db_payload)
+                                quiz_id = db_manager.create_quiz(
+                                    st.session_state.student_id,
+                                    st.session_state.doc_id,
+                                    quiz_type,
+                                )
+                                db_questions = db_manager.get_quiz_questions(
+                                    st.session_state.student_id,
+                                    st.session_state.doc_id,
+                                    quiz_type,
+                                    limit=len(questions),
+                                )
+                                if db_questions:
+                                    normalized = []
+                                    for dq in db_questions:
+                                        opts = dq.get("options") or []
+                                        opt_texts = [o["option_text"] for o in opts]
+                                        opt_ids = [int(o["option_id"]) for o in opts]
+                                        corr_idx = next(
+                                            (i for i, o in enumerate(opts) if o.get("is_correct")),
+                                            0,
+                                        )
+                                        normalized.append(
+                                            {
+                                                "question_id": int(dq["question_id"]),
+                                                "concept_id": int(dq["concept_id"]),
+                                                "question": dq["question_text"],
+                                                "options": opt_texts,
+                                                "option_ids": opt_ids,
+                                                "correct_index": corr_idx,
+                                            }
+                                        )
+                                    questions = normalized
+                            except Exception:
+                                quiz_id = None
+
+                        st.session_state.quiz_id = quiz_id
                         st.session_state.questions = questions
                         st.session_state.quiz_generated = True
                         st.session_state.quiz_answers = {}
@@ -795,6 +1068,26 @@ elif st.session_state.page == "Quizzes":
                                 options[correct_index],
                                 _get_concept_context(cid),
                             )
+
+                        if (
+                            st.session_state.quiz_id
+                            and question.get("question_id")
+                            and question.get("option_ids")
+                        ):
+                            try:
+                                ans_res = db_manager.submit_answer(
+                                    st.session_state.quiz_id,
+                                    int(question["question_id"]),
+                                    int(question["option_ids"][selected_index]),
+                                    confidence,
+                                )
+                                if margin_note:
+                                    db_manager.set_margin_note(
+                                        int(ans_res["answer_id"]),
+                                        margin_note,
+                                    )
+                            except Exception:
+                                pass
 
                         st.session_state.quiz_results[index] = {
                             "concept_id": cid,
@@ -964,6 +1257,48 @@ elif st.session_state.page == "Smart Learning":
 
         error_rates = _compute_concept_error_rates()
 
+        if (
+            _is_db_connected()
+            and st.session_state.student_id
+            and st.session_state.doc_id
+        ):
+            try:
+                mastery_rows = db_manager.get_mastery(
+                    st.session_state.student_id,
+                    st.session_state.doc_id,
+                )
+                if mastery_rows:
+                    st.subheader("Database Mastery Status")
+                    for m in mastery_rows:
+                        st.write(
+                            f"📊 **{m['concept_name']}** — "
+                            f"Score: {m['mastery_score']:.1f}% | "
+                            f"Attempts: {m['attempts']} | "
+                            f"Status: `{m['status']}`"
+                        )
+                    st.divider()
+
+                before_after = db_manager.get_before_after(
+                    st.session_state.student_id,
+                    st.session_state.doc_id,
+                )
+                if before_after:
+                    st.subheader("Before vs After Revision Progress")
+                    for ba in before_after:
+                        b_score = ba.get("before_score")
+                        a_score = ba.get("after_score")
+                        imp = ba.get("improvement")
+                        b_txt = f"{b_score:.1f}%" if b_score is not None else "N/A"
+                        a_txt = f"{a_score:.1f}%" if a_score is not None else "N/A"
+                        imp_txt = f" ({imp:+.1f}%)" if imp is not None else ""
+                        st.write(
+                            f"📈 **{ba['concept_name']}** — "
+                            f"Before: {b_txt} → After: {a_txt}{imp_txt}"
+                        )
+                    st.divider()
+            except Exception:
+                pass
+
         st.write("Concepts detected in your lecture:")
 
         for concept in st.session_state.concepts:
@@ -1021,11 +1356,33 @@ elif st.session_state.page == "Smart Learning":
             )
 
             if st.button("Generate Page Heatmap", key="generate_heatmap_btn"):
-                # Map each block on the selected page to its concept error rate.
+                # Combine DB per-concept error rates (0..100 -> 0..1) with session quiz error rates.
+                combined_concept_rates: dict[int, float] = dict(error_rates)
+                if _is_db_connected() and st.session_state.doc_id:
+                    try:
+                        db_rates = db_manager.get_error_rates(
+                            st.session_state.doc_id,
+                            min_students=1,
+                        )
+                        for r in db_rates:
+                            cid = int(r["concept_id"])
+                            if cid not in combined_concept_rates:
+                                combined_concept_rates[cid] = max(
+                                    0.0, min(1.0, float(r["error_rate"]) / 100.0)
+                                )
+                    except Exception:
+                        pass
+
+                if not combined_concept_rates:
+                    st.info(
+                        "No quiz answers recorded yet — showing default low error rate (green). "
+                        "Take a quiz first for an accurate error heatmap!"
+                    )
+
                 block_error_map: dict[int, float] = {}
                 for concept in st.session_state.concepts:
                     cid = concept.get("concept_id")
-                    rate = error_rates.get(cid, 0.35)
+                    rate = combined_concept_rates.get(cid, 0.0)
                     for b_idx in concept.get("block_indices", []):
                         block_error_map[int(b_idx)] = rate
 
@@ -1033,7 +1390,7 @@ elif st.session_state.page == "Smart Learning":
                     {
                         "bbox": block["bbox"],
                         "error_rate": block_error_map.get(
-                            int(block["block_index"]), 0.2
+                            int(block["block_index"]), 0.0
                         ),
                     }
                     for block in st.session_state.blocks
@@ -1060,10 +1417,10 @@ elif st.session_state.page == "Smart Learning":
 
             cached_heatmap = st.session_state.heatmap_paths.get(int(selected_page))
             if cached_heatmap and Path(cached_heatmap).exists():
+                st.caption("Legend: 🔴 High Error (≥60%) | 🟠 Needs Review (30–59%) | 🟢 Good (<30%)")
                 st.image(
                     cached_heatmap,
                     caption=f"Error Heatmap — Page {int(selected_page)}",
-                    use_container_width=True,
                 )
 
     else:

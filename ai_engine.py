@@ -251,7 +251,7 @@ def _extract_response_text(response: Any) -> str:
 
 
 def _strip_json_fences(raw_text: str) -> str:
-    """Remove optional markdown code fences around JSON text returned by chat completions."""
+    """Remove optional markdown code fences or surrounding prose around JSON text."""
     text = raw_text.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -259,7 +259,11 @@ def _strip_json_fences(raw_text: str) -> str:
             lines = lines[1:]
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
-        return "\n".join(lines).strip()
+        text = "\n".join(lines).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return text[start : end + 1]
     return text
 
 
@@ -301,33 +305,47 @@ def _invoke_openai_compatible(
         )
     messages.append({"role": "user", "content": prompt})
 
-    payload: dict[str, Any] = {
-        "model": target.model,
-        "messages": messages,
-    }
-    if schema is not None:
-        payload["response_format"] = {"type": "json_object"}
+    def _post_payload(use_json_mode: bool) -> str:
+        payload: dict[str, Any] = {
+            "model": target.model,
+            "messages": messages,
+        }
+        if use_json_mode:
+            payload["response_format"] = {"type": "json_object"}
 
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {target.api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {target.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "Zatona/1.0",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                return resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                err_body = str(exc.reason)
+            raise _HttpProviderError(exc.code, err_body) from exc
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            body_text = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            err_body = str(exc.reason)
-        raise _HttpProviderError(exc.code, err_body) from exc
+        body_text = _post_payload(use_json_mode=(schema is not None))
+    except _HttpProviderError as exc:
+        if (
+            schema is not None
+            and exc.code == 400
+            and ("json_validate_failed" in exc.message or "response_format" in exc.message)
+        ):
+            body_text = _post_payload(use_json_mode=False)
+        else:
+            raise
 
     data = json.loads(body_text)
     choices = data.get("choices") or []
