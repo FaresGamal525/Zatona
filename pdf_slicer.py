@@ -7,6 +7,7 @@ block cropping to PNG images, and error-rate heatmap rendering using PyMuPDF.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from collections.abc import Sequence
