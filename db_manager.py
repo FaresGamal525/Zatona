@@ -384,8 +384,7 @@ def get_quiz_questions(
                     EXISTS (
                         SELECT 1
                         FROM quiz_answers qa
-                        JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
-                        WHERE qz.student_id = %s
+                        WHERE qa.student_id = %s
                           AND qa.question_id = q.question_id
                     ) AS already_answered
                 FROM questions q
@@ -441,8 +440,9 @@ def submit_answer(
     question_id: int,
     option_id: int,
     confidence: str | None = None,
+    student_id: int | None = None,
 ) -> dict[str, Any]:
-    """Validate that question belongs to quiz's document, record answer & confidence, and return result."""
+    """Validate quiz/student/question/option, record answer with student_id & confidence, and return result."""
     if quiz_id is None or question_id is None or option_id is None:
         raise ValueError("quiz_id, question_id, and option_id are all required.")
 
@@ -451,12 +451,19 @@ def submit_answer(
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT doc_id FROM quizzes WHERE quiz_id = %s",
+                "SELECT doc_id, student_id FROM quizzes WHERE quiz_id = %s",
                 (quiz_id,),
             )
             quiz_row = cur.fetchone()
             if not quiz_row:
                 raise ValueError(f"Quiz {quiz_id} does not exist.")
+
+            quiz_student_id = int(quiz_row["student_id"])
+            if student_id is not None and int(student_id) != quiz_student_id:
+                raise ValueError(
+                    f"Student {student_id} does not own quiz {quiz_id} "
+                    f"(owner student_id={quiz_student_id})."
+                )
 
             cur.execute(
                 """
@@ -495,21 +502,23 @@ def submit_answer(
             cur.execute(
                 """
                 INSERT INTO quiz_answers (
-                    quiz_id, question_id, selected_option_id, is_correct, confidence
+                    quiz_id, student_id, question_id, selected_option_id, is_correct, confidence
                 )
-                VALUES (%s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (quiz_id, question_id) DO UPDATE
-                SET selected_option_id = EXCLUDED.selected_option_id,
+                SET student_id         = EXCLUDED.student_id,
+                    selected_option_id = EXCLUDED.selected_option_id,
                     is_correct         = EXCLUDED.is_correct,
                     confidence         = EXCLUDED.confidence,
                     answered_at        = NOW()
-                RETURNING answer_id, is_correct
+                RETURNING answer_id, student_id, is_correct
                 """,
-                (quiz_id, question_id, option_id, is_correct, normalized_conf),
+                (quiz_id, quiz_student_id, question_id, option_id, is_correct, normalized_conf),
             )
             result = cur.fetchone()
             return {
                 "answer_id": int(result["answer_id"]),
+                "student_id": int(result["student_id"]),
                 "is_correct": bool(result["is_correct"]),
             }
 
@@ -528,6 +537,49 @@ def set_margin_note(answer_id: int, note: str) -> None:
             )
             if cur.rowcount == 0:
                 raise ValueError(f"Answer {answer_id} does not exist.")
+
+
+def get_student_answers(
+    student_id: int | None = None,
+    quiz_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return recorded answers with the owning student's ID and name."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            query = """
+                SELECT
+                    qa.answer_id,
+                    qa.quiz_id,
+                    qa.student_id,
+                    s.name AS student_name,
+                    qz.doc_id,
+                    qz.quiz_type,
+                    qa.question_id,
+                    q.question_text,
+                    qa.selected_option_id,
+                    qo.option_text AS selected_option_text,
+                    qa.is_correct,
+                    qa.confidence,
+                    qa.margin_note,
+                    qa.answered_at
+                FROM quiz_answers qa
+                JOIN students s ON s.student_id = qa.student_id
+                JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
+                JOIN questions q ON q.question_id = qa.question_id
+                LEFT JOIN question_options qo ON qo.option_id = qa.selected_option_id
+                WHERE 1=1
+            """
+            params: list[Any] = []
+            if student_id is not None:
+                query += " AND qa.student_id = %s"
+                params.append(int(student_id))
+            if quiz_id is not None:
+                query += " AND qa.quiz_id = %s"
+                params.append(int(quiz_id))
+            query += " ORDER BY qa.answered_at DESC, qa.answer_id DESC"
+
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
 
 
 def get_mastery(student_id: int, doc_id: int, threshold: float = 70.0) -> list[dict[str, Any]]:
@@ -620,6 +672,8 @@ def get_revision_data(student_id: int, doc_id: int, threshold: float = 70.0) -> 
                 SELECT
                     q.concept_id,
                     qa.answer_id,
+                    qa.student_id,
+                    s.name AS student_name,
                     qa.question_id,
                     q.question_text,
                     qa.is_correct,
@@ -627,9 +681,9 @@ def get_revision_data(student_id: int, doc_id: int, threshold: float = 70.0) -> 
                     qa.margin_note,
                     qa.answered_at
                 FROM quiz_answers qa
-                JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
+                JOIN students s ON s.student_id = qa.student_id
                 JOIN questions q ON q.question_id = qa.question_id
-                WHERE qz.student_id = %s
+                WHERE qa.student_id = %s
                   AND q.concept_id = ANY(%s)
                   AND (qa.margin_note IS NOT NULL OR qa.is_correct = FALSE)
                 ORDER BY qa.answered_at DESC, qa.answer_id DESC
@@ -701,7 +755,7 @@ def get_error_rates(doc_id: int, min_students: int = 5) -> list[dict[str, Any]]:
                 SELECT
                     c.concept_id,
                     c.concept_name,
-                    COUNT(DISTINCT qz.student_id)::INTEGER AS student_count,
+                    COUNT(DISTINCT qa.student_id)::INTEGER AS student_count,
                     COUNT(qa.answer_id)::INTEGER AS total_answers,
                     SUM(CASE WHEN NOT qa.is_correct THEN 1 ELSE 0 END)::INTEGER AS wrong_answers,
                     ROUND(
@@ -714,10 +768,9 @@ def get_error_rates(doc_id: int, min_students: int = 5) -> list[dict[str, Any]]:
                 FROM concepts c
                 JOIN questions q ON q.concept_id = c.concept_id
                 JOIN quiz_answers qa ON qa.question_id = q.question_id
-                JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
                 WHERE c.doc_id = %s
                 GROUP BY c.concept_id, c.concept_name
-                HAVING COUNT(DISTINCT qz.student_id) >= %s
+                HAVING COUNT(DISTINCT qa.student_id) >= %s
                 ORDER BY error_rate DESC, wrong_answers DESC, c.concept_id ASC
                 """,
                 (doc_id, int(min_students)),

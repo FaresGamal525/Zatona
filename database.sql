@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS quizzes (
 CREATE TABLE IF NOT EXISTS quiz_answers (
     answer_id           SERIAL PRIMARY KEY,
     quiz_id             INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    student_id          INTEGER NOT NULL REFERENCES students(student_id) ON DELETE CASCADE,
     question_id         INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
     selected_option_id  INTEGER REFERENCES question_options(option_id) ON DELETE SET NULL,
     is_correct          BOOLEAN NOT NULL,
@@ -109,6 +110,19 @@ CREATE TABLE IF NOT EXISTS quiz_answers (
     answered_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_answer_per_quiz_question UNIQUE (quiz_id, question_id)
 );
+
+-- Preserve existing quiz_answers rows if upgrading an existing table without student_id
+ALTER TABLE quiz_answers
+    ADD COLUMN IF NOT EXISTS student_id INTEGER REFERENCES students(student_id) ON DELETE CASCADE;
+
+UPDATE quiz_answers qa
+SET student_id = qz.student_id
+FROM quizzes qz
+WHERE qa.quiz_id = qz.quiz_id
+  AND qa.student_id IS NULL;
+
+ALTER TABLE quiz_answers
+    ALTER COLUMN student_id SET NOT NULL;
 
 -- =============================================================================
 -- Indexes for Query Performance
@@ -147,6 +161,9 @@ CREATE INDEX IF NOT EXISTS idx_quizzes_student_doc_type
 CREATE INDEX IF NOT EXISTS idx_quiz_answers_quiz_id
     ON quiz_answers (quiz_id);
 
+CREATE INDEX IF NOT EXISTS idx_quiz_answers_student_id
+    ON quiz_answers (student_id);
+
 CREATE INDEX IF NOT EXISTS idx_quiz_answers_question_id
     ON quiz_answers (question_id);
 
@@ -166,16 +183,15 @@ CREATE INDEX IF NOT EXISTS idx_quiz_answers_answered_at
 CREATE OR REPLACE VIEW v_concept_mastery AS
 WITH ranked_answers AS (
     SELECT
-        qz.student_id,
+        qa.student_id,
         q.concept_id,
         qa.answer_id,
         qa.is_correct,
         ROW_NUMBER() OVER (
-            PARTITION BY qz.student_id, q.concept_id
+            PARTITION BY qa.student_id, q.concept_id
             ORDER BY qa.answered_at DESC, qa.answer_id DESC
         ) AS rn
     FROM quiz_answers qa
-    JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
     JOIN questions q ON q.question_id = qa.question_id
 ),
 last_five AS (
