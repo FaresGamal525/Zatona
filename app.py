@@ -47,6 +47,7 @@ defaults = {
     "concept_crops": {},
     "questions": [],
     "quiz_generated": False,
+    "quiz_page": 0,
     "quiz_answers": {},
     "quiz_results": {},
     "compiled_pdf_path": None,
@@ -104,6 +105,7 @@ def _load_document_from_db(doc: dict) -> None:
     st.session_state.concept_crops = {}
     st.session_state.questions = []
     st.session_state.quiz_generated = False
+    st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
     st.session_state.compiled_pdf_path = None
@@ -163,6 +165,7 @@ def reset_lecture():
     st.session_state.concept_crops = {}
     st.session_state.questions = []
     st.session_state.quiz_generated = False
+    st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
     st.session_state.compiled_pdf_path = None
@@ -295,6 +298,7 @@ def analyze_lecture(uploaded_file, use_mock=True):
     st.session_state.concept_crops = {}
     st.session_state.questions = []
     st.session_state.quiz_generated = False
+    st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
     st.session_state.compiled_pdf_path = None
@@ -532,8 +536,28 @@ st.markdown("""
     background-color: #142D4E;
 }
 
-[data-testid="stSidebar"] * {
-    color: white;
+/* Sidebar text */
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] label,
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] h2,
+[data-testid="stSidebar"] h3,
+[data-testid="stSidebar"] span {
+    color: #FFFFFF !important;
+}
+
+/* Sidebar input fields */
+[data-testid="stSidebar"] input,
+[data-testid="stSidebar"] textarea {
+    background-color: #FFFFFF !important;
+    color: #142D4E !important;
+}
+
+/* Sidebar dropdown */
+[data-testid="stSidebar"] [data-baseweb="select"] * {
+    color: #142D4E !important;
+}
+    
 }
 
 .hero {
@@ -576,7 +600,16 @@ st.markdown("""
     background-color: #174E9E;
     color: white;
 }
+/* Fix sidebar alert text visibility */
+[data-testid="stSidebar"] [data-testid="stAlert"],
+[data-testid="stSidebar"] [data-testid="stAlert"] * {
+    color: #142D4E !important;
+}
 
+/* Fix sidebar dropdown */
+[data-testid="stSidebar"] [data-baseweb="select"] * {
+    color: #142D4E !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -993,6 +1026,7 @@ elif st.session_state.page == "Quizzes":
                         st.session_state.quiz_id = quiz_id
                         st.session_state.questions = questions
                         st.session_state.quiz_generated = True
+                        st.session_state.quiz_page = 0
                         st.session_state.quiz_answers = {}
 
                         st.success("Quiz generated successfully!")
@@ -1006,111 +1040,180 @@ elif st.session_state.page == "Quizzes":
         else:
 
             questions = st.session_state.questions
+            questions_per_page = 10
+            total_questions = len(questions)
+            total_quiz_pages = max(1, (total_questions + questions_per_page - 1) // questions_per_page)
+
+            current_page = max(0, min(int(st.session_state.quiz_page), total_quiz_pages - 1))
+            st.session_state.quiz_page = current_page
+
+            start_idx = current_page * questions_per_page
+            end_idx = min(start_idx + questions_per_page, total_questions)
 
             st.subheader("Your Quiz")
 
-            st.write(
-                f"Total Questions: {len(questions)}"
+            answered_count = len(st.session_state.quiz_results)
+            col_meta1, col_meta2, col_meta3 = st.columns(3)
+            with col_meta1:
+                st.metric("Total Questions", total_questions)
+            with col_meta2:
+                st.metric("Page", f"{current_page + 1} / {total_quiz_pages}")
+            with col_meta3:
+                st.metric("Answered", f"{answered_count} / {total_questions}")
+
+            if total_questions > 0:
+                st.progress(answered_count / total_questions)
+
+            st.caption(
+                f"Showing questions {start_idx + 1}–{end_idx} of {total_questions}"
             )
 
-            for index, question in enumerate(questions):
+            for index in range(start_idx, end_idx):
+                question = questions[index]
+                saved_result = st.session_state.quiz_results.get(index)
+                saved_choice = st.session_state.quiz_answers.get(index, {})
 
-                st.markdown("---")
+                with st.container(border=True):
+                    status_badge = ""
+                    if saved_result:
+                        status_badge = " ✅" if saved_result["is_correct"] else " ❌"
 
-                st.markdown(
-                    f"### Question {index + 1}"
-                )
+                    st.markdown(f"#### Question {index + 1}{status_badge}")
+                    st.write(question["question"])
 
-                st.write(question["question"])
+                    options = question["options"]
+                    prev_opt_idx = saved_choice.get("option_index")
+                    if prev_opt_idx is not None and not (0 <= prev_opt_idx < len(options)):
+                        prev_opt_idx = None
 
-                options = question["options"]
+                    selected_answer = st.radio(
+                        "Choose your answer:",
+                        options,
+                        key=f"quiz_question_{index}",
+                        index=prev_opt_idx,
+                    )
 
-                selected_answer = st.radio(
-                    "Choose your answer:",
-                    options,
-                    key=f"quiz_question_{index}",
-                    index=None
-                )
+                    conf_options = ["sure", "unsure", "guess"]
+                    prev_conf = saved_choice.get("confidence", "sure")
+                    prev_conf_idx = conf_options.index(prev_conf) if prev_conf in conf_options else 0
 
-                confidence = st.radio(
-                    "How confident are you?",
-                    ["sure", "unsure", "guess"],
-                    horizontal=True,
-                    key=f"quiz_confidence_{index}",
-                )
+                    confidence = st.radio(
+                        "How confident are you?",
+                        conf_options,
+                        horizontal=True,
+                        key=f"quiz_confidence_{index}",
+                        index=prev_conf_idx,
+                    )
 
-                if st.button(
-                    "Check Answer",
-                    key=f"check_answer_{index}"
-                ):
-
-                    if selected_answer is None:
-
-                        st.warning(
-                            "Please select an answer first."
-                        )
-
-                    else:
-
-                        selected_index = options.index(
-                            selected_answer
-                        )
-
-                        correct_index = question["correct_index"]
-                        is_correct = selected_index == correct_index
-                        cid = question.get("concept_id")
-
-                        margin_note = None
-                        if not is_correct or confidence == "guess":
-                            margin_note = generate_margin_note(
-                                question.get("question", ""),
-                                selected_answer,
-                                options[correct_index],
-                                _get_concept_context(cid),
-                            )
-
-                        if (
-                            st.session_state.quiz_id
-                            and question.get("question_id")
-                            and question.get("option_ids")
-                        ):
-                            try:
-                                ans_res = db_manager.submit_answer(
-                                    st.session_state.quiz_id,
-                                    int(question["question_id"]),
-                                    int(question["option_ids"][selected_index]),
-                                    confidence,
-                                )
-                                if margin_note:
-                                    db_manager.set_margin_note(
-                                        int(ans_res["answer_id"]),
-                                        margin_note,
-                                    )
-                            except Exception:
-                                pass
-
-                        st.session_state.quiz_results[index] = {
-                            "concept_id": cid,
-                            "is_correct": is_correct,
+                    if selected_answer is not None:
+                        st.session_state.quiz_answers[index] = {
+                            "option_index": options.index(selected_answer),
                             "confidence": confidence,
-                            "priority": confidence_priority(is_correct, confidence),
-                            "question": question.get("question", ""),
-                            "wrong_ans": selected_answer,
-                            "correct_ans": options[correct_index],
-                            "margin_note": margin_note,
                         }
 
-                saved_result = st.session_state.quiz_results.get(index)
-                if saved_result:
-                    if saved_result["is_correct"]:
-                        st.success("Correct answer!")
-                    else:
-                        st.error(
-                            "Incorrect answer. "
-                            f"Correct answer: {saved_result['correct_ans']}"
-                        )
-                    if saved_result.get("margin_note"):
-                        st.info(f"📝 AI Margin Note:\n{saved_result['margin_note']}")
+                    if st.button(
+                        "Check Answer",
+                        key=f"check_answer_{index}"
+                    ):
+
+                        if selected_answer is None:
+
+                            st.warning(
+                                "Please select an answer first."
+                            )
+
+                        else:
+
+                            selected_index = options.index(
+                                selected_answer
+                            )
+
+                            correct_index = question["correct_index"]
+                            is_correct = selected_index == correct_index
+                            cid = question.get("concept_id")
+
+                            margin_note = None
+                            if not is_correct or confidence == "guess":
+                                margin_note = generate_margin_note(
+                                    question.get("question", ""),
+                                    selected_answer,
+                                    options[correct_index],
+                                    _get_concept_context(cid),
+                                )
+
+                            if (
+                                st.session_state.quiz_id
+                                and question.get("question_id")
+                                and question.get("option_ids")
+                            ):
+                                try:
+                                    ans_res = db_manager.submit_answer(
+                                        st.session_state.quiz_id,
+                                        int(question["question_id"]),
+                                        int(question["option_ids"][selected_index]),
+                                        confidence,
+                                    )
+                                    if margin_note:
+                                        db_manager.set_margin_note(
+                                            int(ans_res["answer_id"]),
+                                            margin_note,
+                                        )
+                                except Exception:
+                                    pass
+
+                            st.session_state.quiz_results[index] = {
+                                "concept_id": cid,
+                                "is_correct": is_correct,
+                                "confidence": confidence,
+                                "priority": confidence_priority(is_correct, confidence),
+                                "question": question.get("question", ""),
+                                "wrong_ans": selected_answer,
+                                "correct_ans": options[correct_index],
+                                "margin_note": margin_note,
+                            }
+                            st.rerun()
+
+                    if saved_result:
+                        if saved_result["is_correct"]:
+                            st.success("Correct answer!")
+                        else:
+                            st.error(
+                                "Incorrect answer. "
+                                f"Correct answer: {saved_result['correct_ans']}"
+                            )
+                        if saved_result.get("margin_note"):
+                            st.info(f"📝 AI Margin Note:\n{saved_result['margin_note']}")
+
+            st.divider()
+
+            nav_col1, nav_col2, nav_col3 = st.columns([1, 1, 1])
+            with nav_col1:
+                if st.button(
+                    "⬅️ Back to Questions",
+                    key="quiz_prev_page",
+                    disabled=(current_page == 0),
+                    use_container_width=True,
+                ):
+                    st.session_state.quiz_page = current_page - 1
+                    st.rerun()
+
+            with nav_col2:
+                st.markdown(
+                    f"<div style='text-align:center; padding-top:10px; font-weight:700;'>"
+                    f"Page {current_page + 1} of {total_quiz_pages}"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+
+            with nav_col3:
+                if st.button(
+                    "Next ➡️",
+                    key="quiz_next_page",
+                    disabled=(current_page >= total_quiz_pages - 1),
+                    use_container_width=True,
+                ):
+                    st.session_state.quiz_page = current_page + 1
+                    st.rerun()
 
             st.divider()
 
@@ -1118,6 +1221,7 @@ elif st.session_state.page == "Quizzes":
 
                 st.session_state.questions = []
                 st.session_state.quiz_generated = False
+                st.session_state.quiz_page = 0
                 st.session_state.quiz_answers = {}
                 st.session_state.quiz_results = {}
 
