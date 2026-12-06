@@ -1,12 +1,14 @@
 import json
 import os
+import random
+import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from google import genai
@@ -271,15 +273,19 @@ def _invoke_gemini(
     target: _ProviderTarget,
     prompt: str,
     schema: dict[str, Any] | None = None,
+    system_instruction: str | None = None,
 ) -> str:
     primary_env_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     client = _get_client() if target.api_key == primary_env_key else _get_client(target.api_key)
     kwargs: dict[str, Any] = {"model": target.model, "contents": prompt}
+    config: dict[str, Any] = {}
+    if system_instruction and system_instruction.strip():
+        config["system_instruction"] = system_instruction.strip()
     if schema is not None:
-        kwargs["config"] = {
-            "response_mime_type": "application/json",
-            "response_json_schema": schema,
-        }
+        config["response_mime_type"] = "application/json"
+        config["response_json_schema"] = schema
+    if config:
+        kwargs["config"] = config
     response = client.models.generate_content(**kwargs)
     return _extract_response_text(response)
 
@@ -288,21 +294,22 @@ def _invoke_openai_compatible(
     target: _ProviderTarget,
     prompt: str,
     schema: dict[str, Any] | None = None,
+    system_instruction: str | None = None,
     timeout_seconds: float = _HTTP_TIMEOUT_SECONDS,
 ) -> str:
     endpoint = f"{target.base_url.rstrip('/')}/chat/completions"
     messages: list[dict[str, str]] = []
+    system_parts: list[str] = []
+    if system_instruction and system_instruction.strip():
+        system_parts.append(system_instruction.strip())
     if schema is not None:
-        messages.append(
-            {
-                "role": "system",
-                "content": (
-                    "You are a precise structured JSON generator. "
-                    "Respond with ONLY a valid JSON object matching this exact JSON Schema:\n"
-                    f"{json.dumps(schema, ensure_ascii=False)}"
-                ),
-            }
+        system_parts.append(
+            "You are a precise structured JSON generator. "
+            "Respond with ONLY a valid JSON object matching this exact JSON Schema:\n"
+            f"{json.dumps(schema, ensure_ascii=False)}"
         )
+    if system_parts:
+        messages.append({"role": "system", "content": "\n\n".join(system_parts)})
     messages.append({"role": "user", "content": prompt})
 
     def _post_payload(use_json_mode: bool) -> str:
@@ -361,10 +368,21 @@ def _invoke_target(
     target: _ProviderTarget,
     prompt: str,
     schema: dict[str, Any] | None = None,
+    system_instruction: str | None = None,
 ) -> str:
     if target.provider == "gemini":
-        return _invoke_gemini(target, prompt, schema=schema)
-    return _invoke_openai_compatible(target, prompt, schema=schema)
+        return _invoke_gemini(
+            target,
+            prompt,
+            schema=schema,
+            system_instruction=system_instruction,
+        )
+    return _invoke_openai_compatible(
+        target,
+        prompt,
+        schema=schema,
+        system_instruction=system_instruction,
+    )
 
 
 def _call_structured_ai(
@@ -373,6 +391,7 @@ def _call_structured_ai(
     schema_cls: type[BaseModel],
     task_label: str,
     post_validator: Callable[[Any], list[dict[str, Any]]],
+    system_instruction: str | None = None,
     max_attempts_per_target: int = 2,
     retry_delay_seconds: float = 1.5,
 ) -> list[dict[str, Any]]:
@@ -387,7 +406,12 @@ def _call_structured_ai(
     for target_idx, target in enumerate(candidate_targets):
         for attempt in range(max_attempts_per_target):
             try:
-                raw_text = _invoke_target(target, prompt, schema=schema)
+                raw_text = _invoke_target(
+                    target,
+                    prompt,
+                    schema=schema,
+                    system_instruction=system_instruction,
+                )
                 parsed = schema_cls.model_validate_json(raw_text)
                 return post_validator(parsed)
             except (
@@ -431,6 +455,97 @@ def _call_structured_ai(
     raise ValueError(f"{task_label} failed: {last_error}")
 
 
+_ARABIC_CHAR_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+_ENGLISH_CHAR_RE = re.compile(r"[A-Za-z]")
+
+
+def _detect_dominant_language(texts: Iterable[str]) -> Literal["Arabic", "English"]:
+    """Return 'Arabic' if Arabic letters outnumber English letters, else 'English'."""
+    arabic_count = 0
+    english_count = 0
+    for text in texts:
+        if not text:
+            continue
+        arabic_count += len(_ARABIC_CHAR_RE.findall(text))
+        english_count += len(_ENGLISH_CHAR_RE.findall(text))
+
+    if arabic_count > english_count:
+        return "Arabic"
+    return "English"
+
+
+def _build_language_system_prompt(
+    target_language: Literal["Arabic", "English"],
+    task_kind: Literal["classification", "quiz", "margin_note"],
+) -> str:
+    """Build a strict system instruction enforcing output language parity with the source PDF."""
+    if task_kind == "classification":
+        return (
+            "You are an expert academic content analyzer.\n"
+            "MANDATORY LANGUAGE RULE:\n"
+            "- Match the language of the provided lecture/PDF blocks strictly.\n"
+            "- If the source blocks are in Arabic, write every concept_name and summary strictly and completely in Arabic.\n"
+            "- If the source blocks are in English or predominantly English, write every concept_name and summary strictly and completely in English.\n"
+            "- Never translate Arabic source content to English or English source content to Arabic.\n"
+            f"- Detected source language: {target_language}. "
+            f"All concept_name and summary fields MUST be written strictly in {target_language}."
+        )
+    if task_kind == "quiz":
+        return (
+            "You are an expert academic assessment generator.\n"
+            "MANDATORY LANGUAGE RULE:\n"
+            "- Match the language of the provided lecture/PDF content strictly.\n"
+            "- If the PDF/source content is in Arabic, write EVERY question, ALL 4 options, and any explanation strictly and completely in Arabic.\n"
+            "- If the PDF/source content is in English or predominantly English, write EVERY question, ALL 4 options, and any explanation strictly and completely in English.\n"
+            "- Never translate an English lecture into Arabic or an Arabic lecture into English.\n"
+            f"- Detected source language: {target_language}. "
+            f"You MUST generate every question and all 4 options completely in {target_language}.\n"
+            "OPTION ORDER RULE:\n"
+            "- Vary which index (0, 1, 2, or 3) holds the correct answer instead of always placing it first, "
+            "and make sure correct_index accurately matches the correct option."
+        )
+    return (
+        "You are an academic study assistant.\n"
+        "MANDATORY LANGUAGE RULE:\n"
+        "- Match the language of the provided source text and question strictly.\n"
+        "- If the source text/question is in Arabic, write the entire margin note in Arabic.\n"
+        "- If the source text/question is in English or predominantly English, write the entire margin note in English.\n"
+        f"- Detected source language: {target_language}. "
+        f"You MUST write the margin note strictly in {target_language} in at most 2 short lines."
+    )
+
+
+def _shuffle_question_options(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Randomly shuffle each question's options and update correct_index (and correct_answer if present)."""
+    shuffled: list[dict[str, Any]] = []
+    for question in questions:
+        item = dict(question)
+        options = list(item.get("options") or [])
+        correct_idx = item.get("correct_index")
+        if (
+            options
+            and isinstance(correct_idx, int)
+            and not isinstance(correct_idx, bool)
+            and 0 <= correct_idx < len(options)
+        ):
+            indexed_options = list(enumerate(options))
+            random.shuffle(indexed_options)
+            new_options: list[str] = []
+            new_correct_idx = 0
+            for new_idx, (orig_idx, opt_text) in enumerate(indexed_options):
+                new_options.append(opt_text)
+                if orig_idx == correct_idx:
+                    new_correct_idx = new_idx
+            item["options"] = new_options
+            item["correct_index"] = new_correct_idx
+            if "correct_answer" in item:
+                item["correct_answer"] = new_options[new_correct_idx]
+        shuffled.append(item)
+    return shuffled
+
+
 def _get_mock_classification(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     valid_indices = [
         int(b["block_index"])
@@ -441,9 +556,31 @@ def _get_mock_classification(blocks: list[dict[str, Any]]) -> list[dict[str, Any
     if not valid_indices:
         valid_indices = [0]
 
+    target_language = _detect_dominant_language(
+        str(b.get("text", "")) for b in blocks if isinstance(b, dict)
+    )
+
     mid = max(1, len(valid_indices) // 2)
     first_group = valid_indices[:mid]
     second_group = valid_indices[mid:]
+
+    if target_language == "Arabic":
+        result = [
+            {
+                "concept_name": "المفاهيم الأساسية للمحاضرة",
+                "summary": "الأفكار والتعريفات الرئيسية المستخرجة من فقرات المحاضرة.",
+                "block_indices": first_group,
+            }
+        ]
+        if second_group:
+            result.append(
+                {
+                    "concept_name": "تفاصيل داعمة وأمثلة",
+                    "summary": "شروحات وأمثلة وتطبيقات إضافية من المحاضرة.",
+                    "block_indices": second_group,
+                }
+            )
+        return result
 
     result = [
         {
@@ -469,6 +606,17 @@ def _get_mock_quiz(
     concepts: list[dict[str, Any]],
     per_concept: int = 5,
 ) -> list[dict[str, Any]]:
+    source_texts = [
+        str(c.get("context_text", c.get("text", "")) or "")
+        for c in concepts
+    ]
+    if not any(t.strip() for t in source_texts):
+        source_texts = [
+            f"{c.get('concept_name', '')} {c.get('summary', '')}"
+            for c in concepts
+        ]
+    target_language = _detect_dominant_language(source_texts)
+
     questions: list[dict[str, Any]] = []
 
     for idx, concept in enumerate(concepts, start=1):
@@ -476,24 +624,42 @@ def _get_mock_quiz(
         concept_name = concept.get("concept_name", f"Concept {idx}")
 
         for q_num in range(1, per_concept + 1):
-            questions.append(
-                {
-                    "concept_id": concept_id,
-                    "question": (
-                        f"[{concept_name}] Sample question #{q_num}: "
-                        "Which statement best reflects this concept?"
-                    ),
-                    "options": [
-                        f"Accurate statement about {concept_name} (A)",
-                        f"Common misconception regarding {concept_name} (B)",
-                        f"Unrelated detail from another topic (C)",
-                        f"Incorrect inversion of {concept_name} (D)",
-                    ],
-                    "correct_index": 0,
-                }
-            )
+            if target_language == "Arabic":
+                questions.append(
+                    {
+                        "concept_id": concept_id,
+                        "question": (
+                            f"[{concept_name}] سؤال تجريبي #{q_num}: "
+                            "أي عبارة تعبّر بشكل أدق عن هذا المفهوم؟"
+                        ),
+                        "options": [
+                            f"عبارة دقيقة تصف مفهوم {concept_name}",
+                            f"اعتقاد شائع خاطئ حول {concept_name}",
+                            "تفصيل غير مرتبط من موضوع آخر",
+                            f"عكس غير صحيح لمفهوم {concept_name}",
+                        ],
+                        "correct_index": 0,
+                    }
+                )
+            else:
+                questions.append(
+                    {
+                        "concept_id": concept_id,
+                        "question": (
+                            f"[{concept_name}] Sample question #{q_num}: "
+                            "Which statement best reflects this concept?"
+                        ),
+                        "options": [
+                            f"Accurate statement about {concept_name}",
+                            f"Common misconception regarding {concept_name}",
+                            "Unrelated detail from another topic",
+                            f"Incorrect inversion of {concept_name}",
+                        ],
+                        "correct_index": 0,
+                    }
+                )
 
-    return questions
+    return _shuffle_question_options(questions)
 
 
 def _validate_classification_indices(
@@ -543,12 +709,19 @@ def _call_classification_api(blocks: list[dict[str, Any]]) -> list[dict[str, Any
         if isinstance(b, dict) and "block_index" in b
     ]
 
+    target_language = _detect_dominant_language(
+        str(b.get("text", "")) for b in compact_blocks
+    )
+    system_prompt = _build_language_system_prompt(target_language, "classification")
+
     prompt = (
         "Group the following lecture blocks into clear academic concepts.\n"
         "Rules:\n"
         "1. Every block_index must exist in the provided blocks.\n"
         "2. Never repeat the same block_index across different concepts.\n"
-        "3. Provide a concise concept_name and a clear summary for each concept.\n\n"
+        "3. Provide a concise concept_name and a clear summary for each concept.\n"
+        f"4. Language requirement: Write every concept_name and summary strictly in {target_language} "
+        "to match the language of the lecture blocks.\n\n"
         f"Blocks:\n{json.dumps(compact_blocks, ensure_ascii=False)}"
     )
 
@@ -562,6 +735,7 @@ def _call_classification_api(blocks: list[dict[str, Any]]) -> list[dict[str, Any
         schema_cls=ClassificationResult,
         task_label="Classification",
         post_validator=_validate_and_dump,
+        system_instruction=system_prompt,
     )
 
 
@@ -643,6 +817,15 @@ def _call_quiz_api(
         for idx, c in enumerate(concepts)
     ]
 
+    source_texts = [str(c.get("context_text", "") or "") for c in concept_payload]
+    if not any(t.strip() for t in source_texts):
+        source_texts = [
+            f"{c.get('concept_name', '')} {c.get('summary', '')}"
+            for c in concept_payload
+        ]
+    target_language = _detect_dominant_language(source_texts)
+    system_prompt = _build_language_system_prompt(target_language, "quiz")
+
     prompt = (
         f"Generate exactly {per_concept} multiple-choice questions "
         "for EACH concept below "
@@ -651,20 +834,24 @@ def _call_quiz_api(
         "Strict rules:\n"
         "1. Use the exact concept_id from each concept.\n"
         "2. Each question must have 4 distinct options.\n"
-        "3. correct_index must be an integer from 0 to 3.\n\n"
+        "3. correct_index must be an integer from 0 to 3, and vary across questions (do not always put the correct answer first).\n"
+        f"4. Language requirement: The lecture content is in {target_language}. "
+        f"Write every question and all 4 options strictly and completely in {target_language} "
+        "(never translate to another language).\n\n"
         f"Concepts:\n{json.dumps(concept_payload, ensure_ascii=False)}"
     )
 
     def _validate_and_dump(parsed: QuizGenerationResult) -> list[dict[str, Any]]:
         result_list = [item.model_dump() for item in parsed.questions]
         _validate_quiz_questions(result_list, concepts, per_concept)
-        return result_list
+        return _shuffle_question_options(result_list)
 
     return _call_structured_ai(
         prompt=prompt,
         schema_cls=QuizGenerationResult,
         task_label="Quiz generation",
         post_validator=_validate_and_dump,
+        system_instruction=system_prompt,
     )
 
 
@@ -685,11 +872,31 @@ def generate_quiz(
         raise RuntimeError(f"Quiz generation failed: {e}") from e
 
 
-def _fallback_margin_note(wrong_ans: str, correct_ans: str, source_text: str) -> str:
+def _fallback_margin_note(
+    wrong_ans: str,
+    correct_ans: str,
+    source_text: str,
+    target_language: Literal["Arabic", "English"] | None = None,
+) -> str:
     clean_source = " ".join((source_text or "").split())
     snippet = clean_source[:140] + (
         "..." if len(clean_source) > 140 else ""
     )
+    resolved_language = target_language or _detect_dominant_language(
+        [source_text or "", correct_ans or "", wrong_ans or ""]
+    )
+
+    if resolved_language == "English":
+        line1 = (
+            f"The correct answer is ({correct_ans}) "
+            f"instead of ({wrong_ans})."
+        )
+        line2 = (
+            f"Review reference: {snippet}"
+            if snippet
+            else "Review this concept in the lecture to reinforce the idea."
+        )
+        return f"{line1}\n{line2}"
 
     line1 = (
         f"الإجابة الصحيحة هي ({correct_ans}) "
@@ -711,17 +918,24 @@ def generate_margin_note(
     correct_ans: str,
     source_text: str,
 ) -> str:
+    source_texts = [source_text or ""]
+    if not any(_ARABIC_CHAR_RE.search(t) or _ENGLISH_CHAR_RE.search(t) for t in source_texts):
+        source_texts = [question or "", wrong_ans or "", correct_ans or ""]
+    target_language = _detect_dominant_language(source_texts)
+
     fallback = _fallback_margin_note(
         wrong_ans,
         correct_ans,
         source_text,
+        target_language=target_language,
     )
 
     if not (question or "").strip() and not (source_text or "").strip():
         return fallback
 
+    system_prompt = _build_language_system_prompt(target_language, "margin_note")
     prompt = (
-        "Write a concise study margin note in Arabic in 2 short lines max.\n"
+        f"Write a concise study margin note strictly in {target_language} in 2 short lines max.\n"
         "Explain briefly why the student's wrong answer is incorrect "
         "compared to the correct answer based strictly on the source text.\n"
         f"Question: {question}\n"
@@ -733,7 +947,12 @@ def generate_margin_note(
     try:
         for target in _get_candidate_targets():
             try:
-                text = _invoke_target(target, prompt, schema=None).strip()
+                text = _invoke_target(
+                    target,
+                    prompt,
+                    schema=None,
+                    system_instruction=system_prompt,
+                ).strip()
                 if not text:
                     continue
                 lines = [line.strip() for line in text.splitlines() if line.strip()]
