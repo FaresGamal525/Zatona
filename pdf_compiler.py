@@ -1,11 +1,72 @@
 from datetime import datetime
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from jinja2 import Environment, FileSystemLoader
-from weasyprint import HTML
 
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
+
+
+def _find_browser_executable() -> str | None:
+    """Locate Edge or Chrome on the system for headless HTML-to-PDF fallback."""
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return str(candidate)
+    return None
+
+
+def _compile_with_browser(html_content: str, output_path: Path) -> None:
+    """Render HTML to PDF using headless Edge/Chrome when WeasyPrint GTK3 is unavailable."""
+    browser = _find_browser_executable()
+    if not browser:
+        raise OSError(
+            "WeasyPrint GTK3 libraries are missing and no Edge/Chrome executable was found."
+        )
+
+    base_href = TEMPLATES_DIR.resolve().as_uri().rstrip("/") + "/"
+    if "<head>" in html_content:
+        html_with_base = html_content.replace("<head>", f'<head>\n  <base href="{base_href}" />', 1)
+    else:
+        html_with_base = f'<base href="{base_href}" />\n{html_content}'
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        suffix=".html",
+        delete=False,
+    ) as tmp_html:
+        tmp_html.write(html_with_base)
+        tmp_html_path = Path(tmp_html.name)
+
+    try:
+        subprocess.run(
+            [
+                browser,
+                "--headless",
+                "--disable-gpu",
+                "--allow-file-access-from-files",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={output_path.resolve()}",
+                tmp_html_path.resolve().as_uri(),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    finally:
+        tmp_html_path.unlink(missing_ok=True)
 
 
 def compile_study_guide_pdf(data: dict, output_pdf_path: str | Path) -> Path:
@@ -33,7 +94,13 @@ def compile_study_guide_pdf(data: dict, output_pdf_path: str | Path) -> Path:
     output_path = Path(output_pdf_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
+    try:
+        from weasyprint import HTML
+
+        HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
+    except (ImportError, OSError):
+        _compile_with_browser(html_content, output_path)
+
     return output_path
 
 
