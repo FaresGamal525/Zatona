@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8" />
-  <title>{{ doc_title or title or "دليل المراجعة" }}</title>
+  <title>{{ doc_title or title or "دليل المراجعة - زيتونة" }}</title>
   <style>
     @font-face {
       font-family: "Cairo";
@@ -19,21 +19,104 @@
       font-style: normal;
     }
 
+    /* =========================================================
+       متغيرات الهوية — غيّر القيم دي فقط أول ما ألوان التيم توصل
+       ========================================================= */
+    :root {
+      --primary-dark: #0a192f;
+      --primary-mid: #112d4e;
+      --accent-main: #1d5fa7;
+      --accent-bright: #2563eb;
+      --accent-gold: #d97706;
+      --accent-soft: #eef5ff;
+      --accent-border: #bfd7f8;
+      --surface-page: #f7f9fc;
+      --surface-card: #ffffff;
+      --ink-primary: #0f172a;
+      --ink-secondary: #334155;
+      --ink-muted: #64748b;
+      --line-subtle: #e2e8f0;
+      --line-strong: #cbd5e1;
+      --note-bg: #fffbeb;
+      --note-border: #d97706;
+      --note-title: #92400e;
+    }
+
     @page {
       size: A4 portrait;
-      margin: 20mm 16mm 22mm 16mm;
+      margin: 22mm 14mm 20mm 14mm;
+      background-color: var(--surface-page);
+
+      @top-right {
+        content: "زيتونة • دليل المراجعة الذكي";
+        font-family: "Cairo", sans-serif;
+        font-size: 8.5pt;
+        font-weight: 700;
+        color: var(--primary-mid);
+        border-bottom: 1.5px solid var(--accent-border);
+        padding-bottom: 5px;
+        width: 100%;
+      }
+
+      @top-left {
+        content: "ZATONA STUDY GUIDE";
+        font-family: "Cairo", sans-serif;
+        font-size: 7.8pt;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        color: var(--accent-main);
+        border-bottom: 1.5px solid var(--accent-border);
+        padding-bottom: 5px;
+      }
+
+      @bottom-left {
+        content: "ZATONA";
+        font-family: "Cairo", sans-serif;
+        font-size: 8.5pt;
+        font-weight: 700;
+        letter-spacing: 1px;
+        color: var(--accent-main);
+        vertical-align: middle;
+        padding-top: 4px;
+      }
 
       @bottom-center {
         content: "صفحة " counter(page) " من " counter(pages);
         font-family: "Cairo", sans-serif;
-        font-size: 9.5pt;
-        color: #475569;
+        font-size: 8.6pt;
+        font-weight: 700;
+        color: var(--primary-dark);
+        background-color: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        border-radius: 999px;
+        padding: 2px 14px;
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+
+      @bottom-right {
+        content: "ZATONA";
+        font-family: "Cairo", sans-serif;
+        font-size: 8.5pt;
+        font-weight: 700;
+        letter-spacing: 1px;
+        color: var(--accent-main);
+        vertical-align: middle;
+        padding-top: 4px;
       }
     }
 
     @page :first {
-      @bottom-center {
+      margin-top: 14mm;
+
+      @top-right {
         content: none;
+        border: none;
+      }
+
+      @top-left {
+        content: none;
+        border: none;
       }
     }
 
@@ -45,90 +128,178 @@
       margin: 0;
       padding: 0;
       font-family: "Cairo", sans-serif;
-      font-size: 11pt;
-      line-height: 1.75;
-      color: #0f172a;
+      font-size: 10.5pt;
+      line-height: 1.78;
+      color: var(--ink-primary);
       direction: rtl;
       text-align: right;
+      background-color: var(--surface-page);
     }
 
+    [dir="auto"] {
+      unicode-bidi: isolate;
+    }
+
+    /* =========================================================
+       الغلاف الرئيسي (Editorial Hero Cover)
+       ========================================================= */
     .cover {
-      border: 1.5px solid #cbd5e1;
-      border-radius: 12px;
-      padding: 24px;
+      background-color: var(--primary-dark);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 0;
       margin-bottom: 24px;
-      background-color: #f8fafc;
+      border: 2px solid var(--primary-mid);
+      overflow: hidden;
       break-inside: avoid;
       page-break-inside: avoid;
     }
 
+    .cover-accent-strip {
+      height: 7px;
+      background-color: var(--accent-bright);
+      border-bottom: 2px solid var(--accent-gold);
+    }
+
+    .cover-body {
+      padding: 24px 28px 22px 28px;
+    }
+
+    .cover-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .cover-badge {
+      display: inline-block;
+      background-color: var(--primary-mid);
+      border: 1px solid #60a5fa;
+      color: #ffffff;
+      font-size: 8.6pt;
+      font-weight: 700;
+      padding: 3px 14px;
+      border-radius: 999px;
+    }
+
+    .cover-tag {
+      font-size: 8.4pt;
+      color: #fcd34d;
+      font-weight: 700;
+    }
+
     .cover h1 {
       margin: 0 0 8px 0;
-      font-size: 20pt;
+      font-size: 22pt;
       font-weight: 700;
-      color: #0f172a;
+      line-height: 1.35;
+      color: #ffffff;
     }
 
     .cover .subtitle {
-      margin: 0 0 14px 0;
+      margin: 0 0 16px 0;
       font-size: 11pt;
-      color: #334155;
+      color: #cbd5e1;
+      font-weight: 400;
     }
 
     .meta {
       display: flex;
       flex-wrap: wrap;
-      gap: 16px;
-      font-size: 9.5pt;
-      color: #475569;
-      border-top: 1px solid #e2e8f0;
-      padding-top: 12px;
+      gap: 10px 12px;
+      font-size: 9pt;
+      color: #ffffff;
+      border-top: 1px solid #1e3a5f;
+      padding-top: 14px;
     }
 
+    .meta-item {
+      background-color: var(--primary-mid);
+      border: 1px solid #2b548a;
+      color: #ffffff;
+      padding: 5px 13px;
+      border-radius: 8px;
+    }
+
+    .meta-item strong {
+      color: #93c5fd;
+    }
+
+    /* =========================================================
+       أقسام دليل المراجعة
+       ========================================================= */
     .section {
       margin-bottom: 24px;
     }
 
     .section-header {
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 6px;
+      background-color: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-right: 6px solid var(--primary-mid);
+      border-radius: 12px;
+      padding: 14px 18px;
       margin-bottom: 14px;
       break-after: avoid;
       page-break-after: avoid;
     }
 
-    .section-title {
-      margin: 0 0 6px 0;
-      font-size: 15pt;
+    .section-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .section-num {
+      display: inline-block;
+      background-color: var(--primary-dark);
+      color: #ffffff;
+      font-size: 9.5pt;
       font-weight: 700;
-      color: #0f172a;
+      padding: 2px 10px;
+      border-radius: 8px;
+      border-bottom: 2px solid var(--accent-gold);
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 14.5pt;
+      font-weight: 700;
+      color: var(--primary-dark);
+      line-height: 1.4;
     }
 
     .section-meta {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px;
-      font-size: 9.5pt;
-      color: #334155;
+      gap: 8px;
+      font-size: 8.6pt;
     }
 
     .section-meta span {
-      background-color: #f1f5f9;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 2px 8px;
+      background-color: var(--surface-card);
+      color: var(--primary-mid);
+      border: 1px solid var(--accent-border);
+      border-radius: 999px;
+      padding: 2px 12px;
+      font-weight: 700;
     }
 
+    /* =========================================================
+       بطاقات الصور والقصاصات
+       ========================================================= */
     .crops-grid {
       margin-bottom: 14px;
     }
 
     .crop-card {
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      padding: 10px;
+      border: 1px solid var(--line-strong);
+      border-top: 4px solid var(--primary-mid);
+      border-radius: 12px;
+      padding: 12px 14px;
       margin-bottom: 12px;
-      background-color: #ffffff;
+      background-color: var(--surface-card);
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -136,39 +307,62 @@
     .crop-img {
       display: block;
       max-width: 100%;
-      max-height: 260px;
+      max-height: 255px;
       width: auto;
       height: auto;
-      margin: 6px auto 0 auto;
-      border-radius: 4px;
+      margin: 8px auto 0 auto;
+      border-radius: 8px;
+      border: 1px solid var(--line-subtle);
     }
 
+    /* =========================================================
+       بطاقات الشرح والمفاهيم الأساسية
+       ========================================================= */
     .item {
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 14px;
-      margin-bottom: 12px;
-      background-color: #ffffff;
+      border: 1px solid var(--line-strong);
+      border-right: 5px solid var(--accent-bright);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 13px;
+      background-color: var(--surface-card);
       break-inside: avoid;
       page-break-inside: avoid;
     }
 
+    .item-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--line-subtle);
+      padding-bottom: 7px;
+    }
+
     .heading {
-      font-size: 12pt;
+      font-size: 12.2pt;
       font-weight: 700;
-      color: #0f172a;
-      margin-bottom: 4px;
+      color: var(--primary-dark);
+      line-height: 1.45;
+      margin: 0;
     }
 
     .page-ref {
-      font-size: 9pt;
-      color: #64748b;
-      margin-bottom: 6px;
+      display: inline-block;
+      font-size: 8.3pt;
+      font-weight: 700;
+      color: var(--primary-mid);
+      background-color: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 2px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
     }
 
     .summary {
-      margin: 0 0 8px 0;
-      color: #1e293b;
+      margin: 0 0 9px 0;
+      color: var(--ink-primary);
+      font-weight: 400;
     }
 
     ul {
@@ -178,50 +372,78 @@
     }
 
     li {
-      margin-bottom: 4px;
+      margin-bottom: 5px;
+      color: var(--ink-secondary);
     }
 
+    li::marker {
+      color: var(--accent-bright);
+      font-weight: 700;
+    }
+
+    /* =========================================================
+       صناديق الملاحظات الهامشية (Callout Notes)
+       ========================================================= */
     .margin-note {
-      background-color: #fefce8;
-      border-right: 4px solid #eab308;
-      border-radius: 6px;
-      padding: 8px 12px;
-      margin-top: 8px;
-      font-size: 9.5pt;
-      color: #334155;
+      background-color: var(--note-bg);
+      border: 1px solid #fcd34d;
+      border-right: 5px solid var(--note-border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-top: 10px;
+      font-size: 9.4pt;
+      color: var(--ink-secondary);
       break-inside: avoid;
       page-break-inside: avoid;
+    }
+
+    .margin-note strong {
+      color: var(--note-title);
+      font-weight: 700;
     }
   </style>
 </head>
 
 <body>
+  <!-- الغلاف الرئيسي -->
   <section class="cover">
-    <h1 dir="auto">{{ doc_title or title or "دليل المراجعة" }}</h1>
-    {% if student_name %}
-    <div class="subtitle" dir="auto">الطالب: {{ student_name }}</div>
-    {% elif subtitle %}
-    <div class="subtitle" dir="auto">{{ subtitle }}</div>
-    {% endif %}
-    <div class="meta">
-      {% if course_name %}
-      <div><strong>المقرر / المشروع:</strong> <span dir="auto">{{ course_name }}</span></div>
+    <div class="cover-accent-strip"></div>
+    <div class="cover-body">
+      <div class="cover-top-bar">
+        <span class="cover-badge">منصة زيتونة التعليمية • Zatona</span>
+        <span class="cover-tag">✦ ملخص ومراجعة منظمة</span>
+      </div>
+      <h1 dir="auto">{{ doc_title or title or "دليل المراجعة" }}</h1>
+      {% if student_name %}
+      <div class="subtitle" dir="auto">إعداد الطالب: {{ student_name }}</div>
+      {% elif subtitle %}
+      <div class="subtitle" dir="auto">{{ subtitle }}</div>
       {% endif %}
-      {% if generated_at %}
-      <div><strong>تاريخ التوليد:</strong> {{ generated_at }}</div>
-      {% endif %}
+      <div class="meta">
+        {% if course_name %}
+        <div class="meta-item"><strong>المقرر / المشروع:</strong> <span dir="auto">{{ course_name }}</span></div>
+        {% endif %}
+        {% if generated_at %}
+        <div class="meta-item"><strong>تاريخ التوليد:</strong> <span dir="auto">{{ generated_at }}</span></div>
+        {% endif %}
+      </div>
     </div>
   </section>
 
+  <!-- الأقسام والمحتوى -->
   {% set secs = sections or revision_sections or [] %}
   {% for sec in secs %}
   <section class="section">
     <div class="section-header">
-      <h2 class="section-title" dir="auto">{{ sec.get("title") or sec.get("concept_name") or "قسم مراجعة" }}</h2>
+      <div class="section-title-row">
+        <span class="section-num">{{ "%02d"|format(loop.index) }}</span>
+        <h2 class="section-title" dir="auto">{{ sec.get("title") or sec.get("concept_name") or "قسم مراجعة" }}</h2>
+      </div>
       <div class="section-meta">
         {% if sec.get("concept_id") %}<span dir="auto">المفهوم: {{ sec.get("concept_id") }}</span>{% endif %}
         {% if sec.get("status") %}<span dir="auto">الحالة: {{ sec.get("status") }}</span>{% endif %}
-        {% if sec.get("mastery_score") is not none %}<span>الإتقان: {{ sec.get("mastery_score") }}%</span>{% endif %}
+        {% if sec.get("mastery_score") is not none %}<span>نسبة الإتقان: {{ sec.get("mastery_score") }}%</span>{% endif
+        %}
       </div>
     </div>
 
@@ -234,7 +456,7 @@
       {% if crop_path %}
       <div class="crop-card">
         {% if crop_page is not none %}
-        <div class="page-ref">رقم صفحة: {{ crop_page }}</div>
+        <div class="page-ref">صفحة {{ crop_page }}</div>
         {% endif %}
         <img class="crop-img" src="{{ crop_path }}" alt="قصاصة صفحة {{ crop_page or '' }}" />
       </div>
@@ -246,15 +468,21 @@
     {% set items_list = sec.get("items") or [] %}
     {% for item in items_list %}
     <div class="item">
-      {% if item.get("heading") %}
-      <div class="heading" dir="auto">{{ item.get("heading") }}</div>
+      {% if item.get("heading") or item.get("page_number") is not none %}
+      <div class="item-header">
+        {% if item.get("heading") %}
+        <h3 class="heading" dir="auto">{{ item.get("heading") }}</h3>
+        {% endif %}
+        {% if item.get("page_number") is not none %}
+        <span class="page-ref">صفحة {{ item.get("page_number") }}</span>
+        {% endif %}
+      </div>
       {% endif %}
-      {% if item.get("page_number") is not none %}
-      <div class="page-ref">رقم صفحة: {{ item.get("page_number") }}</div>
-      {% endif %}
+
       {% if item.get("summary") %}
       <p class="summary" dir="auto">{{ item.get("summary") }}</p>
       {% endif %}
+
       {% set bullets_list = item.get("bullets") or [] %}
       {% if bullets_list %}
       <ul>
@@ -263,15 +491,16 @@
         {% endfor %}
       </ul>
       {% endif %}
+
       {% if item.get("margin_note") %}
-      <div class="margin-note" dir="auto"><strong>ملاحظة هامش:</strong> {{ item.get("margin_note") }}</div>
+      <div class="margin-note" dir="auto"><strong>💡 ملاحظة هامش:</strong> {{ item.get("margin_note") }}</div>
       {% endif %}
     </div>
     {% endfor %}
 
     {% set notes_list = sec.get("margin_notes") or [] %}
     {% for note in notes_list %}
-    <div class="margin-note" dir="auto"><strong>ملاحظة هامش:</strong> {{ note }}</div>
+    <div class="margin-note" dir="auto"><strong>💡 ملاحظة هامش:</strong> {{ note }}</div>
     {% endfor %}
   </section>
   {% endfor %}
