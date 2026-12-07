@@ -1,95 +1,127 @@
 from datetime import datetime
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from jinja2 import Environment, FileSystemLoader
-from weasyprint import HTML
+
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 
 
-# spacing / layout check
-def compile_study_guide(
-    student_name: str,
-    doc_title: str,
-    revision_sections: list[dict],
-    output_pdf_path: str | Path,
-    retest_base_url: str | None = None,
-) -> str:
+def _find_browser_executable() -> str | None:
+    """Locate Edge or Chrome on the system for headless HTML-to-PDF fallback."""
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return str(candidate)
+    return None
+
+
+def _compile_with_browser(html_content: str, output_path: Path) -> None:
+    """Render HTML to PDF using headless Edge/Chrome when WeasyPrint GTK3 is unavailable."""
+    browser = _find_browser_executable()
+    if not browser:
+        raise OSError(
+            "WeasyPrint GTK3 libraries are missing and no Edge/Chrome executable was found."
+        )
+
+    base_href = TEMPLATES_DIR.resolve().as_uri().rstrip("/") + "/"
+    if "<head>" in html_content:
+        html_with_base = html_content.replace("<head>", f'<head>\n  <base href="{base_href}" />', 1)
+    else:
+        html_with_base = f'<base href="{base_href}" />\n{html_content}'
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        suffix=".html",
+        delete=False,
+    ) as tmp_html:
+        tmp_html.write(html_with_base)
+        tmp_html_path = Path(tmp_html.name)
+
+    try:
+        subprocess.run(
+            [
+                browser,
+                "--headless",
+                "--disable-gpu",
+                "--allow-file-access-from-files",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={output_path.resolve()}",
+                tmp_html_path.resolve().as_uri(),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    finally:
+        tmp_html_path.unlink(missing_ok=True)
+
+
+def compile_study_guide_pdf(data: dict, output_pdf_path: str | Path) -> Path:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=True)
     template = env.get_template("study_guide.html")
 
     normalized_sections = []
-    for sec in revision_sections or []:
+    for sec in data.get("sections", []):
         sec_copy = dict(sec)
-        sec_copy["crops"] = sec_copy.get("crops") or []
-
-        raw_notes = sec_copy.get("margin_notes")
-        if raw_notes is None:
-            sec_copy["margin_notes"] = []
-        elif isinstance(raw_notes, list):
-            sec_copy["margin_notes"] = raw_notes
-        else:
-            sec_copy["margin_notes"] = [str(raw_notes)]
-
-        if "items" not in sec_copy:
-            sec_copy["items"] = sec_copy.get("cards") or sec_copy.get("entries") or []
-
+        sec_copy["items"] = (
+            sec_copy.get("items")
+            or sec_copy.get("cards")
+            or sec_copy.get("entries")
+            or []
+        )
         normalized_sections.append(sec_copy)
 
     payload = {
-        "student_name": student_name,
-        "doc_title": doc_title,
-        "title": doc_title,
-        "subtitle": f"إعداد الطالب: {student_name}",
-        "course_name": doc_title,
-        "retest_base_url": retest_base_url,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        **data,
         "sections": normalized_sections,
-        "revision_sections": normalized_sections,
     }
 
     html_content = template.render(**payload)
-    out_path = Path(output_pdf_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(out_path))
-    return str(out_path)
+    output_path = Path(output_pdf_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    try:
+        from weasyprint import HTML
 
-def compile_study_guide_pdf(data: dict, output_pdf_path: str | Path) -> Path:
-    student_name = data.get("student_name") or "طالب"
-    doc_title = data.get("doc_title") or data.get("title") or "دليل المراجعة"
-    sections = data.get("revision_sections") or data.get("sections") or []
-    result_path = compile_study_guide(
-        student_name=student_name,
-        doc_title=doc_title,
-        revision_sections=sections,
-        output_pdf_path=output_pdf_path,
-    )
-    return Path(result_path)
+        HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
+    except (ImportError, OSError):
+        _compile_with_browser(html_content, output_path)
+
+    return output_path
 
 
 if __name__ == "__main__":
     sample_data = {
-        "student_name": "السيد سمير",
-        "doc_title": "مشروع زيتونة - ملخص تجريبي",
+        "title": "ملخص تجريبي - مشروع زيتونة",
+        "subtitle": "اختبار تحويل القالب العربي RTL إلى PDF باستخدام WeasyPrint وخط Cairo",
+        "course_name": "نظم المعلومات / المشروع",
         "sections": [
             {
-                "concept_id": "C1",
-                "concept_name": "القسم الأول: مقدمة سريعة",
-                "status": "weak",
-                "mastery_score": 45,
-                "crops": [],
-                "margin_notes": ["راجع النقطة دي من الكتاب والتسجيل."],
+                "title": "القسم الأول: مقدمة سريعة",
                 "items": [
                     {
-                        "heading": "التأكد من الخط والاتجاه",
+                        "heading": "التحقق من الخط والاتجاه",
                         "page_number": 1,
-                        "summary": "اختبار سريع للغة العربية مع WeasyPrint وخط Cairo.",
+                        "summary": "هذا نص تجريبي باللغة العربية للتأكد من ظهور خط Cairo بشكل سليم ومحاذاة RTL بدون أي تقطيع في الحروف.",
                         "bullets": [
-                            "دعم الاتجاه من اليمين لليسار RTL",
-                            "ظهور خط Cairo بشكل سليم",
+                            "دعم العناوين والنقاط التوضيحية",
                             "ترقيم الصفحات تلقائياً في أسفل الصفحة",
                         ],
+                        "margin_note": "لو ظهر الخط والنص مظبوطين يبقى القالب والـ Compiler شغالين تمام.",
                     }
                 ],
             }
