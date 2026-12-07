@@ -4,8 +4,8 @@ baseRadius = "0.75rem"
 buttonRadius = "0.65rem"
 showSidebarBorder = true
 showWidgetBorder = true
-paddingTop = "1.5rem"
-paddingBottom = "2.5rem"
+paddingTop = "2rem"
+paddingBottom = "3rem"
 
 [theme.light]
 primaryColor = "#4F46E5"
