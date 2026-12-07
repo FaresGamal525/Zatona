@@ -27,7 +27,7 @@ import db_manager
 
 st.set_page_config(
     page_title="Zatona | AI Learning",
-    page_icon="📚",
+    page_icon=":material/school:",
     layout="wide"
 )
 
@@ -50,6 +50,7 @@ defaults = {
     "quiz_page": 0,
     "quiz_answers": {},
     "quiz_results": {},
+    "db_quiz_results": {},
     "compiled_pdf_path": None,
     "heatmap_paths": {},
     "analysis_done": False,
@@ -108,6 +109,7 @@ def _load_document_from_db(doc: dict) -> None:
     st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
+    st.session_state.db_quiz_results = {}
     st.session_state.compiled_pdf_path = None
     st.session_state.heatmap_paths = {}
     st.session_state.analysis_done = True
@@ -138,7 +140,7 @@ def _load_document_from_db(doc: dict) -> None:
                     )
                     for idx, row in enumerate(cur.fetchall()):
                         cid, q_text, corr_ans, sel_ans, is_corr, conf, m_note = row
-                        st.session_state.quiz_results[f"db_{idx}"] = {
+                        st.session_state.db_quiz_results[f"db_{idx}"] = {
                             "concept_id": int(cid),
                             "is_correct": bool(is_corr),
                             "confidence": conf,
@@ -168,6 +170,7 @@ def reset_lecture():
     st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
+    st.session_state.db_quiz_results = {}
     st.session_state.compiled_pdf_path = None
     st.session_state.heatmap_paths = {}
     st.session_state.analysis_done = False
@@ -267,6 +270,33 @@ def analyze_lecture(uploaded_file, use_mock=True):
     doc_id = None
     if _is_db_connected():
         try:
+            existing_docs = db_manager.get_documents()
+            duplicate = next(
+                (
+                    d
+                    for d in existing_docs
+                    if d.get("title") == uploaded_file.name
+                    and d.get("student_id") == st.session_state.student_id
+                ),
+                None,
+            )
+            if duplicate:
+                dup_id = int(duplicate["doc_id"])
+                with db_manager.get_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT COUNT(*)
+                            FROM quiz_answers qa
+                            JOIN quizzes qz ON qz.quiz_id = qa.quiz_id
+                            WHERE qz.doc_id = %s
+                            """,
+                            (dup_id,),
+                        )
+                        has_answers = int(cur.fetchone()[0]) > 0
+                        if not has_answers:
+                            cur.execute("DELETE FROM documents WHERE doc_id = %s", (dup_id,))
+
             doc_id = db_manager.save_document_structure(
                 title=uploaded_file.name,
                 file_path=str(saved_path),
@@ -301,6 +331,7 @@ def analyze_lecture(uploaded_file, use_mock=True):
     st.session_state.quiz_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
+    st.session_state.db_quiz_results = {}
     st.session_state.compiled_pdf_path = None
     st.session_state.heatmap_paths = {}
     st.session_state.analysis_done = True
@@ -367,8 +398,31 @@ def _crop_concept_snippet(concept: dict) -> str | None:
         return None
 
     first_block = related_blocks[0]
-    page_num = int(first_block.get("page_num", 1))
-    bbox = first_block.get("bbox")
+    concept_pages = {int(b.get("page_num", 1)) for b in related_blocks}
+    visual_labels = {"[table]", "[image]", "[drawing]", "[picture]"}
+
+    # Prefer a visual block (table/image/drawing) on the same page as the concept
+    target_block = first_block
+    visual_candidates = [
+        b
+        for b in st.session_state.blocks
+        if str(b.get("text", "")).strip().lower() in visual_labels
+        and int(b.get("page_num", 0)) in concept_pages
+        and b.get("bbox")
+    ]
+    if visual_candidates:
+        first_y = float((first_block.get("bbox") or [0, 0, 0, 0])[1])
+        first_page = int(first_block.get("page_num", 1))
+        target_block = min(
+            visual_candidates,
+            key=lambda vb: (
+                0 if int(vb.get("page_num", 0)) == first_page else 1,
+                abs(float(vb["bbox"][1]) - first_y),
+            ),
+        )
+
+    page_num = int(target_block.get("page_num", 1))
+    bbox = target_block.get("bbox")
     if not bbox:
         return None
 
@@ -389,11 +443,19 @@ def _get_concept_context(concept_id) -> str:
     return ""
 
 
+def _all_quiz_results() -> list[dict]:
+    """Return active quiz results merged with any historical DB quiz results."""
+
+    return list(st.session_state.quiz_results.values()) + list(
+        st.session_state.db_quiz_results.values()
+    )
+
+
 def _compute_concept_error_rates() -> dict[int, float]:
     """Compute per-concept error rate (0.0 to 1.0) from recorded quiz answers."""
 
     stats: dict[int, list[bool]] = {}
-    for result in st.session_state.quiz_results.values():
+    for result in _all_quiz_results():
         cid = result.get("concept_id")
         if cid is not None:
             stats.setdefault(int(cid), []).append(bool(result.get("is_correct")))
@@ -415,7 +477,7 @@ def _build_study_guide_data(
     """Build the dictionary expected by pdf_compiler.compile_study_guide_pdf."""
 
     prioritized_results = sort_by_confidence_priority(
-        list(st.session_state.quiz_results.values())
+        _all_quiz_results()
     )
     top_result_by_concept: dict[int, dict] = {}
     for res in prioritized_results:
@@ -513,140 +575,41 @@ def _build_study_guide_data(
 
 def show_back_button():
 
-    if st.button("Back to Home", key="back_home"):
+    if st.button("Back to Home", icon=":material/arrow_back:", key="back_home"):
 
         st.session_state.page = "Home"
         st.rerun()
-
-
-# ================= DESIGN =================
-
-st.markdown("""
-<style>
-
-.stApp {
-    background-color: #F5F7FC;
-}
-
-.block-container {
-    padding: 2rem 3rem;
-}
-
-[data-testid="stSidebar"] {
-    background-color: #142D4E;
-}
-
-/* Sidebar text */
-[data-testid="stSidebar"] p,
-[data-testid="stSidebar"] label,
-[data-testid="stSidebar"] h1,
-[data-testid="stSidebar"] h2,
-[data-testid="stSidebar"] h3,
-[data-testid="stSidebar"] span {
-    color: #FFFFFF !important;
-}
-
-/* Sidebar input fields */
-[data-testid="stSidebar"] input,
-[data-testid="stSidebar"] textarea {
-    background-color: #FFFFFF !important;
-    color: #142D4E !important;
-}
-
-/* Sidebar dropdown */
-[data-testid="stSidebar"] [data-baseweb="select"] * {
-    color: #142D4E !important;
-}
-    
-}
-
-.hero {
-    background: linear-gradient(120deg, #173B67, #2878D0);
-    padding: 40px;
-    border-radius: 20px;
-    margin-bottom: 30px;
-}
-
-.hero h1 {
-    color: white;
-    font-size: 36px;
-    font-weight: 800;
-}
-
-.hero p {
-    color: #E3EDFF;
-    font-size: 17px;
-}
-
-.metric-card {
-    background-color: white;
-    padding: 25px;
-    border-radius: 18px;
-    border: 1px solid #E2E8F0;
-    min-height: 160px;
-}
-
-.stButton button {
-    background-color: #246BCE;
-    color: white;
-    border: none;
-    border-radius: 12px;
-    min-height: 45px;
-    font-weight: 600;
-    width: 100%;
-}
-
-.stButton button:hover {
-    background-color: #174E9E;
-    color: white;
-}
-/* Fix sidebar alert text visibility */
-[data-testid="stSidebar"] [data-testid="stAlert"],
-[data-testid="stSidebar"] [data-testid="stAlert"] * {
-    color: #142D4E !important;
-}
-
-/* Fix sidebar dropdown */
-[data-testid="stSidebar"] [data-baseweb="select"] * {
-    color: #142D4E !important;
-}
-</style>
-""", unsafe_allow_html=True)
 
 
 # ================= SIDEBAR =================
 
 with st.sidebar:
 
-    st.markdown("# 📚 Zatona")
+    st.markdown("# :material/school: Zatona")
+    st.caption("Adaptive AI Learning & Revision Compiler")
 
-    st.caption("AI Learning Assistant")
+    nav_items = [
+        ("Home", ":material/home:"),
+        ("My Lectures", ":material/menu_book:"),
+        ("Quizzes", ":material/quiz:"),
+        ("Revision Booklet", ":material/auto_stories:"),
+        ("Smart Learning", ":material/insights:"),
+    ]
 
-    st.divider()
-
-    if st.button("Home", use_container_width=True):
-        st.session_state.page = "Home"
-        st.rerun()
-
-    if st.button("My Lectures", use_container_width=True):
-        st.session_state.page = "My Lectures"
-        st.rerun()
-
-    if st.button("Quizzes", use_container_width=True):
-        st.session_state.page = "Quizzes"
-        st.rerun()
-
-    if st.button("Revision Booklet", use_container_width=True):
-        st.session_state.page = "Revision Booklet"
-        st.rerun()
-
-    if st.button("Smart Learning", use_container_width=True):
-        st.session_state.page = "Smart Learning"
-        st.rerun()
+    for page_name, icon_name in nav_items:
+        is_active = st.session_state.page == page_name
+        if st.button(
+            page_name,
+            icon=icon_name,
+            type="primary" if is_active else "secondary",
+            width="stretch",
+            key=f"nav_{page_name}",
+        ):
+            st.session_state.page = page_name
+            st.rerun()
 
     st.divider()
-
-    st.caption("AI Settings")
+    st.caption("AI Engine")
 
     has_ai_key = any(
         os.getenv(k)
@@ -669,18 +632,18 @@ with st.sidebar:
     )
 
     if use_mock:
-        st.info("Demo Mode is ON")
+        st.badge("Demo Mode", icon=":material/science:", color="orange")
     else:
         active_chain = os.getenv("AI_PROVIDER_CHAIN", "gemini")
-        active_model = os.getenv("OPENAI_MODEL") or os.getenv("GEMINI_MODEL", "default")
-        st.info(f"AI Mode is ON ({active_chain}: {active_model})")
+        active_model = (os.getenv("OPENAI_MODEL") or os.getenv("GEMINI_MODEL", "default")).split(",")[0].strip()
+        st.badge(f"{active_chain}: {active_model}", icon=":material/bolt:", color="green")
 
     st.divider()
     st.caption("Database (PostgreSQL)")
 
     db_connected = _is_db_connected()
     if db_connected:
-        st.success("PostgreSQL Connected")
+        st.badge("PostgreSQL Connected", icon=":material/database:", color="green")
         try:
             students = db_manager.get_students()
         except Exception:
@@ -701,9 +664,14 @@ with st.sidebar:
             st.session_state.student_id = None
             st.warning("No students found. Initialize DB below.")
     else:
-        st.warning("DB Offline (Session Mode)")
+        st.badge("Session Mode (DB Offline)", icon=":material/cloud_off:", color="orange")
 
-    if st.button("Initialize DB (database.sql)", key="init_db_btn", use_container_width=True):
+    if st.button(
+        "Initialize DB",
+        icon=":material/sync:",
+        key="init_db_btn",
+        width="stretch",
+    ):
         try:
             db_manager.init_db()
             st.success("Database initialized from database.sql!")
@@ -716,55 +684,60 @@ with st.sidebar:
 
 if st.session_state.page == "Home":
 
-    st.markdown("""
-    <div class="hero">
-        <h1>Welcome to Zatona!</h1>
-        <p>Learn smarter. Understand better. Improve faster.</p>
+    st.html("""
+    <div style="
+        background: linear-gradient(135deg, #1E1B4B 0%, #3730A3 55%, #2563EB 100%);
+        padding: 36px 40px;
+        border-radius: 18px;
+        margin-bottom: 24px;
+        box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.25);
+    ">
+        <div style="
+            display: inline-block;
+            background: rgba(255, 255, 255, 0.16);
+            color: #E0E7FF;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
+            margin-bottom: 12px;
+        ">Adaptive PDF &amp; AI Study Platform</div>
+        <h1 style="color: #FFFFFF; font-size: 34px; font-weight: 800; margin: 0 0 8px 0;">
+            Welcome to Zatona
+        </h1>
+        <p style="color: #E0E7FF; font-size: 16px; margin: 0;">
+            Turn any lecture PDF into structured concepts, adaptive quizzes, error heatmaps, and a tailored revision booklet.
+        </p>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
     st.subheader("Your Learning Dashboard")
 
     col1, col2, col3 = st.columns(3)
 
     with col1:
-
-        st.markdown("""
-        <div class="metric-card">
-            <h2>My Lectures</h2>
-            <p>Upload and analyze your lectures.</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-        if st.button("Open My Lectures"):
-            st.session_state.page = "My Lectures"
-            st.rerun()
+        with st.container(border=True, height="stretch"):
+            st.markdown("### :material/menu_book: My Lectures")
+            st.write("Upload lecture PDFs or load saved courses from PostgreSQL.")
+            if st.button("Open My Lectures", icon=":material/arrow_forward:", width="stretch", key="home_card_lectures"):
+                st.session_state.page = "My Lectures"
+                st.rerun()
 
     with col2:
-
-        st.markdown("""
-        <div class="metric-card">
-            <h2>AI Analysis</h2>
-            <p>Extract important concepts.</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-        if st.button("Open Quizzes"):
-            st.session_state.page = "Quizzes"
-            st.rerun()
+        with st.container(border=True, height="stretch"):
+            st.markdown("### :material/quiz: Adaptive Quizzes")
+            st.write("Test your understanding with confidence tracking and AI margin notes.")
+            if st.button("Open Quizzes", icon=":material/arrow_forward:", width="stretch", key="home_card_quizzes"):
+                st.session_state.page = "Quizzes"
+                st.rerun()
 
     with col3:
-
-        st.markdown("""
-        <div class="metric-card">
-            <h2>Smart Learning</h2>
-            <p>Focus on what you need to improve.</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-        if st.button("Open Smart Learning"):
-            st.session_state.page = "Smart Learning"
-            st.rerun()
+        with st.container(border=True, height="stretch"):
+            st.markdown("### :material/insights: Smart Learning")
+            st.write("Review prioritized mistakes, mastery stats, and PDF error heatmaps.")
+            if st.button("Open Smart Learning", icon=":material/arrow_forward:", width="stretch", key="home_card_smart"):
+                st.session_state.page = "Smart Learning"
+                st.rerun()
 
     st.divider()
 
@@ -997,9 +970,15 @@ elif st.session_state.page == "Quizzes":
                                     st.session_state.student_id,
                                     st.session_state.doc_id,
                                     quiz_type,
-                                    limit=len(questions),
                                 )
                                 if db_questions:
+                                    # Select the newly inserted questions (highest question_id values)
+                                    db_questions = sorted(
+                                        db_questions,
+                                        key=lambda dq: int(dq["question_id"]),
+                                        reverse=True,
+                                    )[: len(questions)]
+                                    db_questions.reverse()
                                     normalized = []
                                     for dq in db_questions:
                                         opts = dq.get("options") or []
@@ -1028,6 +1007,7 @@ elif st.session_state.page == "Quizzes":
                         st.session_state.quiz_generated = True
                         st.session_state.quiz_page = 0
                         st.session_state.quiz_answers = {}
+                        st.session_state.quiz_results = {}
 
                         st.success("Quiz generated successfully!")
 
@@ -1052,7 +1032,11 @@ elif st.session_state.page == "Quizzes":
 
             st.subheader("Your Quiz")
 
-            answered_count = len(st.session_state.quiz_results)
+            answered_count = sum(
+                1
+                for k in st.session_state.quiz_results
+                if isinstance(k, int) and 0 <= k < total_questions
+            )
             col_meta1, col_meta2, col_meta3 = st.columns(3)
             with col_meta1:
                 st.metric("Total Questions", total_questions)
@@ -1062,7 +1046,7 @@ elif st.session_state.page == "Quizzes":
                 st.metric("Answered", f"{answered_count} / {total_questions}")
 
             if total_questions > 0:
-                st.progress(answered_count / total_questions)
+                st.progress(min(1.0, answered_count / total_questions))
 
             st.caption(
                 f"Showing questions {start_idx + 1}–{end_idx} of {total_questions}"
@@ -1095,15 +1079,16 @@ elif st.session_state.page == "Quizzes":
 
                     conf_options = ["sure", "unsure", "guess"]
                     prev_conf = saved_choice.get("confidence", "sure")
-                    prev_conf_idx = conf_options.index(prev_conf) if prev_conf in conf_options else 0
+                    if prev_conf not in conf_options:
+                        prev_conf = "sure"
 
-                    confidence = st.radio(
+                    confidence = st.segmented_control(
                         "How confident are you?",
                         conf_options,
-                        horizontal=True,
+                        default=prev_conf,
+                        format_func=lambda c: {"sure": "Sure", "unsure": "Unsure", "guess": "Guess"}[c],
                         key=f"quiz_confidence_{index}",
-                        index=prev_conf_idx,
-                    )
+                    ) or "sure"
 
                     if selected_answer is not None:
                         st.session_state.quiz_answers[index] = {
@@ -1139,6 +1124,7 @@ elif st.session_state.page == "Quizzes":
                                     selected_answer,
                                     options[correct_index],
                                     _get_concept_context(cid),
+                                    use_mock=use_mock,
                                 )
 
                             if (
@@ -1192,7 +1178,7 @@ elif st.session_state.page == "Quizzes":
                     "⬅️ Back to Questions",
                     key="quiz_prev_page",
                     disabled=(current_page == 0),
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     st.session_state.quiz_page = current_page - 1
                     st.rerun()
@@ -1210,7 +1196,7 @@ elif st.session_state.page == "Quizzes":
                     "Next ➡️",
                     key="quiz_next_page",
                     disabled=(current_page >= total_quiz_pages - 1),
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     st.session_state.quiz_page = current_page + 1
                     st.rerun()
@@ -1418,7 +1404,8 @@ elif st.session_state.page == "Smart Learning":
                     f"📘 {concept.get('concept_name', 'Concept')}"
                 )
 
-        if st.session_state.quiz_results:
+        combined_results = _all_quiz_results()
+        if combined_results:
             st.divider()
             st.subheader("Prioritized Review Queue (AI Confidence Analysis)")
 
@@ -1429,9 +1416,7 @@ elif st.session_state.page == "Smart Learning":
                 4: "🟢 Mastered (Correct + Sure)",
             }
 
-            ordered_results = sort_by_confidence_priority(
-                list(st.session_state.quiz_results.values())
-            )
+            ordered_results = sort_by_confidence_priority(combined_results)
             for item in ordered_results:
                 prio = confidence_priority(
                     bool(item.get("is_correct")),

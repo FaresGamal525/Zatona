@@ -720,7 +720,10 @@ def _call_classification_api(blocks: list[dict[str, Any]]) -> list[dict[str, Any
         "1. Every block_index must exist in the provided blocks.\n"
         "2. Never repeat the same block_index across different concepts.\n"
         "3. Provide a concise concept_name and a clear summary for each concept.\n"
-        f"4. Language requirement: Write every concept_name and summary strictly in {target_language} "
+        "4. Exclude non-academic metadata blocks (cover pages, document titles/subtitles alone, "
+        "author/instructor names, dates, table of contents, references/bibliography, or isolated headers). "
+        "Do NOT create a concept for cover/author/research metadata.\n"
+        f"5. Language requirement: Write every concept_name and summary strictly in {target_language} "
         "to match the language of the lecture blocks.\n\n"
         f"Blocks:\n{json.dumps(compact_blocks, ensure_ascii=False)}"
     )
@@ -747,7 +750,35 @@ def classify_blocks_into_concepts(
         return _get_mock_classification(blocks)
 
     try:
-        return _call_classification_api(blocks)
+        if len(blocks) <= 35:
+            return _call_classification_api(blocks)
+
+        batch_size = 30
+        merged_by_name: dict[str, dict[str, Any]] = {}
+        ordered_names: list[str] = []
+
+        for start in range(0, len(blocks), batch_size):
+            batch = blocks[start : start + batch_size]
+            batch_concepts = _call_classification_api(batch)
+            for concept in batch_concepts:
+                name = str(concept.get("concept_name", "")).strip()
+                key = name.lower()
+                if key in merged_by_name:
+                    existing = merged_by_name[key]
+                    existing_ids = set(existing["block_indices"])
+                    for idx in concept.get("block_indices", []):
+                        if idx not in existing_ids:
+                            existing["block_indices"].append(idx)
+                            existing_ids.add(idx)
+                else:
+                    merged_by_name[key] = {
+                        "concept_name": name,
+                        "summary": str(concept.get("summary", "")).strip(),
+                        "block_indices": list(concept.get("block_indices", [])),
+                    }
+                    ordered_names.append(key)
+
+        return [merged_by_name[k] for k in ordered_names]
     except Exception as e:
         raise RuntimeError(f"Classification failed: {e}") from e
 
@@ -835,7 +866,9 @@ def _call_quiz_api(
         "1. Use the exact concept_id from each concept.\n"
         "2. Each question must have 4 distinct options.\n"
         "3. correct_index must be an integer from 0 to 3, and vary across questions (do not always put the correct answer first).\n"
-        f"4. Language requirement: The lecture content is in {target_language}. "
+        "4. Focus strictly on academic understanding, definitions, causes, comparisons, and applications. "
+        "NEVER generate trivial questions about cover pages, author names, page counts, or document formatting.\n"
+        f"5. Language requirement: The lecture content is in {target_language}. "
         f"Write every question and all 4 options strictly and completely in {target_language} "
         "(never translate to another language).\n\n"
         f"Concepts:\n{json.dumps(concept_payload, ensure_ascii=False)}"
@@ -867,7 +900,12 @@ def generate_quiz(
         return _get_mock_quiz(concepts, per_concept)
 
     try:
-        return _call_quiz_api(concepts, per_concept=per_concept)
+        batch_size = 3
+        all_questions: list[dict[str, Any]] = []
+        for start in range(0, len(concepts), batch_size):
+            batch = concepts[start : start + batch_size]
+            all_questions.extend(_call_quiz_api(batch, per_concept=per_concept))
+        return all_questions
     except Exception as e:
         raise RuntimeError(f"Quiz generation failed: {e}") from e
 
@@ -917,6 +955,7 @@ def generate_margin_note(
     wrong_ans: str,
     correct_ans: str,
     source_text: str,
+    use_mock: bool = False,
 ) -> str:
     source_texts = [source_text or ""]
     if not any(_ARABIC_CHAR_RE.search(t) or _ENGLISH_CHAR_RE.search(t) for t in source_texts):
@@ -930,19 +969,32 @@ def generate_margin_note(
         target_language=target_language,
     )
 
+    if use_mock:
+        return fallback
+
     if not (question or "").strip() and not (source_text or "").strip():
         return fallback
 
     system_prompt = _build_language_system_prompt(target_language, "margin_note")
-    prompt = (
-        f"Write a concise study margin note strictly in {target_language} in 2 short lines max.\n"
-        "Explain briefly why the student's wrong answer is incorrect "
-        "compared to the correct answer based strictly on the source text.\n"
-        f"Question: {question}\n"
-        f"Wrong answer: {wrong_ans}\n"
-        f"Correct answer: {correct_ans}\n"
-        f"Source text: {(source_text or '')[:1500]}"
-    )
+    if target_language == "Arabic":
+        prompt = (
+            "أجب باللغة العربية فقط في سطرين بحد أقصى (يُمنع كتابة جمل بالإنجليزية).\n"
+            "اشرح باختصار لماذا إجابة الطالب خاطئة مقارنة بالإجابة الصحيحة بناءً على النص المرجعي فقط.\n"
+            f"السؤال: {question}\n"
+            f"إجابة الطالب: {wrong_ans}\n"
+            f"الإجابة الصحيحة: {correct_ans}\n"
+            f"النص المرجعي: {(source_text or '')[:1500]}"
+        )
+    else:
+        prompt = (
+            f"Write a concise study margin note strictly in {target_language} in 2 short lines max.\n"
+            "Explain briefly why the student's wrong answer is incorrect "
+            "compared to the correct answer based strictly on the source text.\n"
+            f"Question: {question}\n"
+            f"Wrong answer: {wrong_ans}\n"
+            f"Correct answer: {correct_ans}\n"
+            f"Source text: {(source_text or '')[:1500]}"
+        )
 
     try:
         for target in _get_candidate_targets():
@@ -954,6 +1006,8 @@ def generate_margin_note(
                     system_instruction=system_prompt,
                 ).strip()
                 if not text:
+                    continue
+                if target_language == "Arabic" and not _ARABIC_CHAR_RE.search(text):
                     continue
                 lines = [line.strip() for line in text.splitlines() if line.strip()]
                 if lines:

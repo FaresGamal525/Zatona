@@ -637,9 +637,12 @@ def get_revision_data(student_id: int, doc_id: int, threshold: float = 70.0) -> 
             target_concepts = [
                 m
                 for m in mastery_list
-                if m["status"] == "Weak"
-                or (m["status"] == "Insufficient" and m["wrong_count"] > 0)
+                if m["status"] == "Weak" or m["wrong_count"] > 0
             ]
+            status_rank = {"Weak": 0, "Insufficient": 1, "Good": 2}
+            target_concepts.sort(
+                key=lambda m: (status_rank.get(m["status"], 3), m["mastery_score"])
+            )
 
             if not target_concepts:
                 return {

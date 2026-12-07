@@ -1,7 +1,9 @@
 from datetime import datetime
 from pathlib import Path
+import ctypes.util
 import shutil
 import subprocess
+import sys
 import tempfile
 from jinja2 import Environment, FileSystemLoader
 
@@ -94,13 +96,20 @@ def compile_study_guide_pdf(data: dict, output_pdf_path: str | Path) -> Path:
     output_path = Path(output_pdf_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        from weasyprint import HTML
+    use_weasyprint = True
+    if sys.platform == "win32" and not ctypes.util.find_library("gobject-2.0-0"):
+        use_weasyprint = False
 
-        HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
-    except (ImportError, OSError):
-        _compile_with_browser(html_content, output_path)
+    if use_weasyprint:
+        try:
+            from weasyprint import HTML
 
+            HTML(string=html_content, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
+            return output_path
+        except (ImportError, OSError):
+            pass
+
+    _compile_with_browser(html_content, output_path)
     return output_path
 
 
