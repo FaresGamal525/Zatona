@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import unicodedata
 import streamlit as st
 
 import db_manager
@@ -21,6 +23,38 @@ from pdf_slicer import (
 from ui.state import all_quiz_results, get_concept_context
 
 IGNORED_VISUAL_LABELS = {"[image]", "[drawing]", "[table]", "[picture]"}
+
+_ARABIC_GLYPH_FIXES = (
+    ("األ", "الأ"),
+    ("اإل", "الإ"),
+    ("اآل", "الآ"),
+    ("اال", "الا"),
+    ("عىل", "على"),
+    ("إىل", "إلى"),
+    ("حىت", "حتى"),
+    ("اليت", "التي"),
+    ("الذى", "الذي"),
+    ("األوىل", "الأولى"),
+    ("الأوىل", "الأولى"),
+    ("األولى", "الأولى"),
+    ("أوىل", "أولى"),
+    ("مىت", "متى"),
+    ("لدى", "لدى"),
+)
+
+
+def normalize_arabic_pdf_text(text: str) -> str:
+    """Normalize Arabic Presentation Forms and common PyMuPDF ligature/glyph swaps."""
+    if not text:
+        return ""
+    cleaned = unicodedata.normalize("NFKC", text)
+    # Remove zero-width / directional control chars that scramble rendering
+    cleaned = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", cleaned)
+    for bad, good in _ARABIC_GLYPH_FIXES:
+        cleaned = cleaned.replace(bad, good)
+    # Fix word-initial/medial reversed 'ل'+'ا' in common Arabic words like 'األ...' -> 'الأ...'
+    cleaned = re.sub(r"\bال([أإآ])", r"ال\1", cleaned)
+    return cleaned
 
 
 def is_db_connected() -> bool:
@@ -71,8 +105,8 @@ def analyze_lecture(uploaded_file, use_mock: bool = True) -> bool:
             for block_index in concept.get("block_indices", [])
             if int(block_index) in blocks_map
         ]
-        concept["context_text"] = "\n".join(
-            block.get("text", "") for block in related_blocks
+        concept["context_text"] = normalize_arabic_pdf_text(
+            "\n".join(block.get("text", "") for block in related_blocks)
         )
         concept["pages"] = sorted(
             {block.get("page_num", 1) for block in related_blocks}
@@ -158,7 +192,9 @@ def load_document_from_db(doc: dict) -> None:
     for c in db_concepts:
         c_blocks = c.get("blocks") or []
         all_blocks.extend(c_blocks)
-        ctx = "\n".join(b.get("text", "") for b in c_blocks)
+        ctx = normalize_arabic_pdf_text(
+            "\n".join(b.get("text", "") for b in c_blocks)
+        )
         clean_ctx = " ".join(ctx.split())
         fallback_summary = (
             clean_ctx[:180] + "..." if len(clean_ctx) > 180 else clean_ctx
@@ -407,9 +443,9 @@ def build_study_guide_data(
         page_number = pages[0] if pages else None
 
         context_lines = [
-            line.strip()
+            normalize_arabic_pdf_text(line.strip())
             for line in (concept.get("context_text") or "").splitlines()
-            if line.strip()
+            if len(line.strip()) >= 4
         ]
         bullets = context_lines[:4]
 
@@ -446,12 +482,14 @@ def build_study_guide_data(
             (
                 prio,
                 {
-                    "heading": concept.get("concept_name", f"مفهوم {cid}"),
+                    "heading": normalize_arabic_pdf_text(
+                        concept.get("concept_name", f"مفهوم {cid}")
+                    ),
                     "page_number": page_number,
-                    "summary": concept.get("summary", ""),
+                    "summary": normalize_arabic_pdf_text(concept.get("summary", "")),
                     "bullets": bullets,
                     "image_path": image_uri,
-                    "margin_note": margin_note,
+                    "margin_note": normalize_arabic_pdf_text(margin_note or "") or None,
                 },
             )
         )
