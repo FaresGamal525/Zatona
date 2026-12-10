@@ -442,12 +442,19 @@ def build_study_guide_data(
         pages = concept.get("pages") or []
         page_number = pages[0] if pages else None
 
+        summary_text = normalize_arabic_pdf_text(concept.get("summary", ""))
         context_lines = [
             normalize_arabic_pdf_text(line.strip())
             for line in (concept.get("context_text") or "").splitlines()
-            if len(line.strip()) >= 4
+            if len(line.strip()) >= 12
         ]
-        bullets = context_lines[:4]
+        # Avoid repeating the same fallback summary as fragmented bullets
+        summary_norm = " ".join(summary_text.rstrip(".").split())
+        bullets = [
+            line
+            for line in context_lines[:4]
+            if line not in summary_norm
+        ]
 
         image_uri = None
         if include_crops:
@@ -486,7 +493,7 @@ def build_study_guide_data(
                         concept.get("concept_name", f"مفهوم {cid}")
                     ),
                     "page_number": page_number,
-                    "summary": normalize_arabic_pdf_text(concept.get("summary", "")),
+                    "summary": summary_text,
                     "bullets": bullets,
                     "image_path": image_uri,
                     "margin_note": normalize_arabic_pdf_text(margin_note or "") or None,
