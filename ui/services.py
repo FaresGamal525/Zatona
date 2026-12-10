@@ -308,15 +308,25 @@ def crop_concept_snippet(concept: dict) -> str | None:
         and b.get("bbox")
     ]
     if visual_candidates:
-        first_y = float((first_block.get("bbox") or [0, 0, 0, 0])[1])
         first_page = int(first_block.get("page_num", 1))
-        target_block = min(
-            visual_candidates,
-            key=lambda vb: (
-                0 if int(vb.get("page_num", 0)) == first_page else 1,
-                abs(float(vb["bbox"][1]) - first_y),
-            ),
-        )
+
+        def _distance_to_concept(vb: dict) -> tuple[int, float]:
+            vb_page = int(vb.get("page_num", 0))
+            vb_y = (float(vb["bbox"][1]) + float(vb["bbox"][3])) / 2.0
+            same_page_blocks = [
+                rb for rb in related_blocks if int(rb.get("page_num", 0)) == vb_page and rb.get("bbox")
+            ]
+            if same_page_blocks:
+                min_dy = min(
+                    abs(vb_y - (float(rb["bbox"][1]) + float(rb["bbox"][3])) / 2.0)
+                    for rb in same_page_blocks
+                )
+            else:
+                first_y = float((first_block.get("bbox") or [0, 0, 0, 0])[1])
+                min_dy = abs(vb_y - first_y)
+            return (0 if vb_page == first_page else 1, min_dy)
+
+        target_block = min(visual_candidates, key=_distance_to_concept)
 
     page_num = int(target_block.get("page_num", 1))
     bbox = target_block.get("bbox")

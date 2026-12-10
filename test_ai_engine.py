@@ -204,7 +204,7 @@ class TestLanguageDetectionAndPrompts(unittest.TestCase):
         self.assertNotIn("in Arabic", captured[0]["prompt"])
         self.assertIn("strictly in English", captured[0]["prompt"])
         self.assertIn("Detected source language: English", captured[0]["system"])
-        self.assertIn("strictly in Arabic", captured[1]["prompt"])
+        self.assertIn("باللغة العربية فقط", captured[1]["prompt"])
         self.assertIn("Detected source language: Arabic", captured[1]["system"])
 
         en_fallback = ai_engine._fallback_margin_note(
@@ -268,8 +268,11 @@ class TestOptionShuffling(unittest.TestCase):
         ]
 
         def fake_invoke_target(target, prompt, schema=None, system_instruction=None):
+            marker = "Concepts:\n"
+            batch_concepts = json.loads(prompt.split(marker, 1)[1])
             questions = []
-            for cid in range(1, 5):
+            for concept in batch_concepts:
+                cid = concept["concept_id"]
                 for qn in range(5):
                     questions.append(
                         {
