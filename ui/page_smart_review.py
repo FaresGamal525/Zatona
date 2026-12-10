@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 import streamlit as st
 
@@ -11,6 +12,99 @@ from pdf_slicer import OUTPUTS_DIR, render_heatmap
 from ui.services import compute_concept_error_rates, is_db_connected
 from ui.state import all_quiz_results
 from ui.styles import show_journey_stepper
+
+
+def _render_before_after_section(before_after: list[dict]) -> None:
+    """Render styled comparison cards and summary metrics for Before vs After Revision."""
+    st.subheader("Before vs After Revision")
+
+    before_vals = [float(b["before_score"]) for b in before_after if b.get("before_score") is not None]
+    after_vals = [float(b["after_score"]) for b in before_after if b.get("after_score") is not None]
+    imp_vals = [float(b["improvement"]) for b in before_after if b.get("improvement") is not None]
+
+    avg_before = sum(before_vals) / len(before_vals) if before_vals else None
+    avg_after = sum(after_vals) / len(after_vals) if after_vals else None
+    avg_imp = sum(imp_vals) / len(imp_vals) if imp_vals else None
+
+    with st.grid(3):
+        st.metric(
+            "Avg Before Revision",
+            f"{avg_before:.1f}%" if avg_before is not None else "N/A",
+            border=True,
+        )
+        st.metric(
+            "Avg After Revision",
+            f"{avg_after:.1f}%" if avg_after is not None else "N/A",
+            delta=f"{avg_imp:+.1f}%" if avg_imp is not None else None,
+            border=True,
+        )
+        st.metric(
+            "Improved Concepts",
+            f"{sum(1 for v in imp_vals if v > 0)} / {len(before_after)}",
+            border=True,
+        )
+
+    cards_html: list[str] = []
+    for ba in before_after:
+        name = html.escape(str(ba.get("concept_name") or "Concept"))
+        b_score = ba.get("before_score")
+        a_score = ba.get("after_score")
+        imp = ba.get("improvement")
+
+        b_pct = max(0.0, min(100.0, float(b_score))) if b_score is not None else 0.0
+        a_pct = max(0.0, min(100.0, float(a_score))) if a_score is not None else 0.0
+        b_txt = f"{float(b_score):.1f}%" if b_score is not None else "N/A"
+        a_txt = f"{float(a_score):.1f}%" if a_score is not None else "N/A"
+
+        if imp is not None:
+            imp_val = float(imp)
+            if imp_val > 0:
+                pill_cls = "ba-pill-up"
+                pill_txt = f"▲ +{imp_val:.1f}%"
+            elif imp_val < 0:
+                pill_cls = "ba-pill-down"
+                pill_txt = f"▼ {imp_val:.1f}%"
+            else:
+                pill_cls = "ba-pill-flat"
+                pill_txt = "0.0%"
+        elif b_score is not None and a_score is None:
+            pill_cls = "ba-pill-pending"
+            pill_txt = "Awaiting Post-Quiz"
+        else:
+            pill_cls = "ba-pill-pending"
+            pill_txt = "Not Tested"
+
+        if a_score is None:
+            after_cls = "ba-fill-after-mid"
+        elif a_pct >= 75.0:
+            after_cls = "ba-fill-after-good"
+        elif a_pct >= 50.0:
+            after_cls = "ba-fill-after-mid"
+        else:
+            after_cls = "ba-fill-after-low"
+
+        cards_html.append(
+            f'<div class="ba-card">'
+            f'  <div class="ba-card-top">'
+            f'    <div class="ba-concept">{name}</div>'
+            f'    <span class="ba-pill {pill_cls}">{pill_txt}</span>'
+            f'  </div>'
+            f'  <div class="ba-rows">'
+            f'    <div class="ba-row">'
+            f'      <span class="ba-label">Before</span>'
+            f'      <div class="ba-track"><div class="ba-fill ba-fill-before" style="width:{b_pct:.1f}%"></div></div>'
+            f'      <span class="ba-val">{b_txt}</span>'
+            f'    </div>'
+            f'    <div class="ba-row">'
+            f'      <span class="ba-label">After</span>'
+            f'      <div class="ba-track"><div class="ba-fill {after_cls}" style="width:{a_pct:.1f}%"></div></div>'
+            f'      <span class="ba-val">{a_txt}</span>'
+            f'    </div>'
+            f'  </div>'
+            f'</div>'
+        )
+
+    st.html(f'<div class="ba-grid">{"".join(cards_html)}</div>')
 
 
 def render_smart_review_page() -> None:
@@ -75,17 +169,7 @@ def render_smart_review_page() -> None:
                     st.session_state.doc_id,
                 )
                 if before_after:
-                    st.subheader("Before vs After Revision")
-                    for ba in before_after:
-                        b_score = ba.get("before_score")
-                        a_score = ba.get("after_score")
-                        imp = ba.get("improvement")
-                        b_txt = f"{b_score:.1f}%" if b_score is not None else "N/A"
-                        a_txt = f"{a_score:.1f}%" if a_score is not None else "N/A"
-                        imp_txt = f" ({imp:+.1f}%)" if imp is not None else ""
-                        st.write(
-                            f"**{ba['concept_name']}** — Before: {b_txt} → After: {a_txt}{imp_txt}"
-                        )
+                    _render_before_after_section(before_after)
             except Exception:
                 pass
 
