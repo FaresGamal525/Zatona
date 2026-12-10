@@ -16,7 +16,7 @@ from google.genai import types
 from google.genai.errors import ClientError, ServerError
 from pydantic import BaseModel, Field, field_validator
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
 
 class ConceptGroup(BaseModel):
@@ -227,7 +227,7 @@ def _classify_error(exc: Exception) -> str:
         return "bad_request"
 
     if isinstance(exc, _HttpProviderError):
-        if exc.code in {429, 402}:
+        if exc.code in {429, 402, 413}:
             return "quota"
         if exc.code in {401, 403, 404}:
             return "unavailable"
@@ -385,6 +385,14 @@ def _invoke_target(
     )
 
 
+def _extract_retry_after_seconds(error_text: str) -> float:
+    """Parse 'try again in Xs' from provider rate-limit messages, bounded to [2.0, 12.0]."""
+    match = re.search(r"try again in\s+(\d+(?:\.\d+)?)s", error_text or "", re.IGNORECASE)
+    if match:
+        return min(12.0, max(2.0, float(match.group(1)) + 0.5))
+    return 6.0
+
+
 def _call_structured_ai(
     *,
     prompt: str,
@@ -396,61 +404,76 @@ def _call_structured_ai(
     retry_delay_seconds: float = 1.5,
 ) -> list[dict[str, Any]]:
     """Call configured AI providers/keys/models with failover and strict Pydantic validation."""
-    candidate_targets = _get_candidate_targets()
-    if not candidate_targets:
-        raise ValueError("No AI provider API keys are configured in environment variables.")
-
     schema = schema_cls.model_json_schema()
     last_error: Exception | None = None
 
-    for target_idx, target in enumerate(candidate_targets):
-        for attempt in range(max_attempts_per_target):
-            try:
-                raw_text = _invoke_target(
-                    target,
-                    prompt,
-                    schema=schema,
-                    system_instruction=system_instruction,
-                )
-                parsed = schema_cls.model_validate_json(raw_text)
-                return post_validator(parsed)
-            except (
-                ServerError,
-                ClientError,
-                _HttpProviderError,
-                urllib.error.URLError,
-                ValueError,
-                json.JSONDecodeError,
-                TimeoutError,
-                ConnectionError,
-                OSError,
-            ) as exc:
-                last_error = exc
-                kind = _classify_error(exc)
+    for round_idx in range(2):
+        candidate_targets = _get_candidate_targets()
+        if not candidate_targets:
+            raise ValueError("No AI provider API keys are configured in environment variables.")
 
-                if kind in {"quota", "unavailable"}:
-                    _mark_target_cooldown(target)
+        saw_quota = False
+        for target_idx, target in enumerate(candidate_targets):
+            for attempt in range(max_attempts_per_target):
+                try:
+                    raw_text = _invoke_target(
+                        target,
+                        prompt,
+                        schema=schema,
+                        system_instruction=system_instruction,
+                    )
+                    parsed = schema_cls.model_validate_json(raw_text)
+                    return post_validator(parsed)
+                except (
+                    ServerError,
+                    ClientError,
+                    _HttpProviderError,
+                    urllib.error.URLError,
+                    ValueError,
+                    json.JSONDecodeError,
+                    TimeoutError,
+                    ConnectionError,
+                    OSError,
+                ) as exc:
+                    last_error = exc
+                    kind = _classify_error(exc)
+
+                    if kind in {"quota", "unavailable"}:
+                        if kind == "quota":
+                            saw_quota = True
+                        _mark_target_cooldown(target)
+                        if target_idx + 1 < len(candidate_targets):
+                            break
+                        if round_idx == 0 and saw_quota:
+                            break
+                        tried = ", ".join(t.label for t in candidate_targets)
+                        raise ValueError(
+                            f"{task_label} failed across all configured targets ({tried}): {last_error}"
+                        ) from last_error
+
+                    if kind == "bad_request":
+                        raise ValueError(
+                            f"{task_label} failed on {target.label} with request error: {last_error}"
+                        ) from last_error
+
+                    if attempt + 1 < max_attempts_per_target:
+                        time.sleep(retry_delay_seconds * (attempt + 1))
+                        continue
                     if target_idx + 1 < len(candidate_targets):
+                        break
+                    if round_idx == 0 and saw_quota:
                         break
                     tried = ", ".join(t.label for t in candidate_targets)
                     raise ValueError(
-                        f"{task_label} failed across all configured targets ({tried}): {last_error}"
+                        f"{task_label} failed after retry across targets ({tried}): {last_error}"
                     ) from last_error
 
-                if kind == "bad_request":
-                    raise ValueError(
-                        f"{task_label} failed on {target.label} with request error: {last_error}"
-                    ) from last_error
-
-                if attempt + 1 < max_attempts_per_target:
-                    time.sleep(retry_delay_seconds * (attempt + 1))
-                    continue
-                if target_idx + 1 < len(candidate_targets):
-                    break
-                tried = ", ".join(t.label for t in candidate_targets)
-                raise ValueError(
-                    f"{task_label} failed after retry across targets ({tried}): {last_error}"
-                ) from last_error
+        if round_idx == 0 and saw_quota:
+            wait_secs = _extract_retry_after_seconds(str(last_error))
+            time.sleep(wait_secs)
+            _TARGET_COOLDOWN_UNTIL.clear()
+            continue
+        break
 
     raise ValueError(f"{task_label} failed: {last_error}")
 
@@ -703,7 +726,7 @@ def _call_classification_api(blocks: list[dict[str, Any]]) -> list[dict[str, Any
         {
             "block_index": int(b["block_index"]),
             "page_num": b.get("page_num", 1),
-            "text": str(b.get("text", ""))[:600],
+            "text": str(b.get("text", ""))[:400],
         }
         for b in blocks
         if isinstance(b, dict) and "block_index" in b
@@ -750,10 +773,10 @@ def classify_blocks_into_concepts(
         return _get_mock_classification(blocks)
 
     try:
-        if len(blocks) <= 35:
+        if len(blocks) <= 24:
             return _call_classification_api(blocks)
 
-        batch_size = 30
+        batch_size = 22
         merged_by_name: dict[str, dict[str, Any]] = {}
         ordered_names: list[str] = []
 
