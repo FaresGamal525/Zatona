@@ -53,8 +53,11 @@ def render_sidebar() -> bool:
                 "GEMINI_API_KEY",
                 "GEMINI_API_KEYS",
                 "OPENAI_API_KEY",
+                "OPENAI_API_KEYS",
                 "DEEPSEEK_API_KEY",
+                "DEEPSEEK_API_KEYS",
                 "XAI_API_KEY",
+                "XAI_API_KEYS",
             )
         )
 
