@@ -13,19 +13,24 @@ def render_sidebar() -> bool:
     """Render the sidebar navigation list and settings, returning use_mock."""
     with st.sidebar:
         st.html(
-            '<div style="font-size:1.6rem;font-weight:800;color:#FFFFFF;'
-            'display:flex;align-items:center;gap:0.55rem;margin-bottom:0.15rem;">'
-            '<i class="fa-solid fa-graduation-cap" style="color:#818CF8;"></i> Zatona'
+            '<div style="display:flex;flex-direction:column;gap:0.2rem;padding:0 0.2rem;margin-bottom:0.15rem;">'
+            '<div style="font-size:1.7rem;font-weight:800;color:#FFFFFF;'
+            'display:flex;align-items:center;gap:0.55rem;line-height:1.2;">'
+            '<i class="fa-solid fa-graduation-cap" style="color:#818CF8;"></i>'
+            '<span>Zatona</span>'
+            "</div>"
+            '<div style="font-size:0.85rem;color:#94A3B8;line-height:1.35;">'
+            "4-Step AI Study Companion"
+            "</div>"
             "</div>"
         )
-        st.caption("4-Step AI Study Companion")
 
         if st.session_state.analysis_done and st.session_state.lecture_name:
             st.badge(st.session_state.lecture_name[:26], color="blue")
 
         st.html(
-            '<div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.08em;'
-            'color:#94A3B8;margin:0.75rem 0 0.35rem 0.25rem;">Navigation</div>'
+            '<div style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.08em;'
+            'color:#94A3B8;margin:0.5rem 0 0.15rem 0;padding:0 0.2rem;">Navigation</div>'
         )
 
         nav_items = [
@@ -36,16 +41,17 @@ def render_sidebar() -> bool:
             ("Revision Booklet", "4. Booklet"),
         ]
 
-        for page_name, label in nav_items:
-            is_active = st.session_state.page == page_name
-            if st.button(
-                label,
-                type="primary" if is_active else "secondary",
-                width="stretch",
-                key=f"nav_{page_name}",
-            ):
-                st.session_state.page = page_name
-                st.rerun()
+        with st.container(key="sidebar_nav_group"):
+            for page_name, label in nav_items:
+                is_active = st.session_state.page == page_name
+                if st.button(
+                    label,
+                    type="primary" if is_active else "secondary",
+                    width="stretch",
+                    key=f"nav_{page_name}",
+                ):
+                    st.session_state.page = page_name
+                    st.rerun()
 
         has_ai_key = any(
             os.getenv(k)
@@ -61,7 +67,6 @@ def render_sidebar() -> bool:
             )
         )
 
-        st.html("<div style='height:0.6rem'></div>")
         with st.expander("Settings & Database", expanded=False):
             use_mock = st.checkbox(
                 "Use Mock Mode",
