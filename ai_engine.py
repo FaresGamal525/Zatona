@@ -923,7 +923,7 @@ def generate_quiz(
         return _get_mock_quiz(concepts, per_concept)
 
     try:
-        batch_size = 3
+        batch_size = 1 if per_concept >= 8 else 3
         all_questions: list[dict[str, Any]] = []
         for start in range(0, len(concepts), batch_size):
             batch = concepts[start : start + batch_size]
