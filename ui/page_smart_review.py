@@ -14,6 +14,81 @@ from ui.state import all_quiz_results
 from ui.styles import show_journey_stepper
 
 
+CONCEPTS_PER_PAGE = 5
+MASTERY_PER_PAGE = 5
+BEFORE_AFTER_PER_PAGE = 6
+
+
+def _paginate_slice(items: list, state_key: str, per_page: int) -> tuple[list, int, int, int, int]:
+    """Return (page_items, current_page, total_pages, start_idx, end_idx) for a list."""
+    total_items = len(items)
+    total_pages = max(1, (total_items + per_page - 1) // per_page)
+    current_page = max(0, min(int(st.session_state.get(state_key, 0)), total_pages - 1))
+    st.session_state[state_key] = current_page
+    start_idx = current_page * per_page
+    end_idx = min(start_idx + per_page, total_items)
+    return items[start_idx:end_idx], current_page, total_pages, start_idx, end_idx
+
+
+def _render_pagination_controls(
+    state_key: str,
+    current_page: int,
+    total_pages: int,
+    total_items: int,
+    start_idx: int,
+    end_idx: int,
+    noun: str = "concepts",
+) -> None:
+    """Render Previous / Page Numbers / Next pagination controls when multiple pages exist."""
+    if total_pages <= 1:
+        return
+
+    st.caption(
+        f"Showing {start_idx + 1}–{end_idx} of {total_items} {noun} "
+        f"(Page {current_page + 1} of {total_pages})"
+    )
+
+    with st.container(
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+    ):
+        if st.button(
+            "← Previous",
+            key=f"{state_key}_prev",
+            disabled=(current_page == 0),
+            width="content",
+        ):
+            st.session_state[state_key] = current_page - 1
+            st.rerun()
+
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            window_start = max(0, current_page - 2)
+            window_end = min(total_pages, window_start + 5)
+            window_start = max(0, window_end - 5)
+
+            for page_idx in range(window_start, window_end):
+                is_current = page_idx == current_page
+                if st.button(
+                    str(page_idx + 1),
+                    type="primary" if is_current else "secondary",
+                    key=f"{state_key}_p_{page_idx}",
+                    width="content",
+                ):
+                    if not is_current:
+                        st.session_state[state_key] = page_idx
+                        st.rerun()
+
+        if st.button(
+            "Next →",
+            key=f"{state_key}_next",
+            disabled=(current_page >= total_pages - 1),
+            width="content",
+        ):
+            st.session_state[state_key] = current_page + 1
+            st.rerun()
+
+
 def _render_before_after_section(before_after: list[dict]) -> None:
     """Render styled comparison cards and summary metrics for Before vs After Revision."""
     st.subheader("Before vs After Revision")
@@ -44,8 +119,12 @@ def _render_before_after_section(before_after: list[dict]) -> None:
             border=True,
         )
 
+    page_rows, current_page, total_pages, start_idx, end_idx = _paginate_slice(
+        before_after, "smart_ba_page", BEFORE_AFTER_PER_PAGE
+    )
+
     cards_html: list[str] = []
-    for ba in before_after:
+    for ba in page_rows:
         name = html.escape(str(ba.get("concept_name") or "Concept"))
         b_score = ba.get("before_score")
         a_score = ba.get("after_score")
@@ -105,6 +184,14 @@ def _render_before_after_section(before_after: list[dict]) -> None:
         )
 
     st.html(f'<div class="ba-grid">{"".join(cards_html)}</div>')
+    _render_pagination_controls(
+        "smart_ba_page",
+        current_page,
+        total_pages,
+        len(before_after),
+        start_idx,
+        end_idx,
+    )
 
 
 def render_smart_review_page() -> None:
@@ -145,7 +232,10 @@ def render_smart_review_page() -> None:
                 )
                 if mastery_rows:
                     st.subheader("Database Mastery Status")
-                    for m in mastery_rows:
+                    page_mastery, m_page, m_total_pages, m_start, m_end = _paginate_slice(
+                        mastery_rows, "smart_mastery_page", MASTERY_PER_PAGE
+                    )
+                    for m in page_mastery:
                         with st.container(border=True):
                             with st.container(
                                 horizontal=True,
@@ -163,6 +253,14 @@ def render_smart_review_page() -> None:
                             st.caption(
                                 f"Score: {m['mastery_score']:.1f}% | Attempts: {m['attempts']}"
                             )
+                    _render_pagination_controls(
+                        "smart_mastery_page",
+                        m_page,
+                        m_total_pages,
+                        len(mastery_rows),
+                        m_start,
+                        m_end,
+                    )
 
                 before_after = db_manager.get_before_after(
                     st.session_state.student_id,
@@ -174,21 +272,37 @@ def render_smart_review_page() -> None:
                 pass
 
         st.subheader("Concepts Error Overview")
-        for concept in st.session_state.concepts:
-            cid = concept.get("concept_id")
-            rate = error_rates.get(cid)
-            with st.container(border=True):
-                with st.container(
-                    horizontal=True,
-                    horizontal_alignment="distribute",
-                    vertical_alignment="center",
-                ):
-                    st.markdown(f"**{concept.get('concept_name', 'Concept')}**")
-                    if rate is not None:
-                        color = "red" if rate >= 0.6 else ("orange" if rate >= 0.3 else "green")
-                        st.badge(f"Error: {rate * 100:.0f}%", color=color)
-                    else:
-                        st.badge("Not tested yet", color="gray")
+        concepts = st.session_state.concepts
+        if not concepts:
+            st.info("No concepts found for this lecture.")
+        else:
+            page_concepts, c_page, c_total_pages, c_start, c_end = _paginate_slice(
+                concepts, "smart_concepts_page", CONCEPTS_PER_PAGE
+            )
+            for concept in page_concepts:
+                cid = concept.get("concept_id")
+                rate = error_rates.get(cid)
+                with st.container(border=True):
+                    with st.container(
+                        horizontal=True,
+                        horizontal_alignment="distribute",
+                        vertical_alignment="center",
+                    ):
+                        st.markdown(f"**{concept.get('concept_name', 'Concept')}**")
+                        if rate is not None:
+                            color = "red" if rate >= 0.6 else ("orange" if rate >= 0.3 else "green")
+                            st.badge(f"Error: {rate * 100:.0f}%", color=color)
+                        else:
+                            st.badge("Not tested yet", color="gray")
+
+            _render_pagination_controls(
+                "smart_concepts_page",
+                c_page,
+                c_total_pages,
+                len(concepts),
+                c_start,
+                c_end,
+            )
 
     with tab_queue:
         if combined_results:

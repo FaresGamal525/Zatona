@@ -18,6 +18,9 @@ SESSION_DEFAULTS: dict[str, object] = {
     "questions": [],
     "quiz_generated": False,
     "quiz_page": 0,
+    "smart_concepts_page": 0,
+    "smart_mastery_page": 0,
+    "smart_ba_page": 0,
     "quiz_answers": {},
     "quiz_results": {},
     "db_quiz_results": {},
@@ -47,6 +50,9 @@ def reset_lecture() -> None:
     st.session_state.questions = []
     st.session_state.quiz_generated = False
     st.session_state.quiz_page = 0
+    st.session_state.smart_concepts_page = 0
+    st.session_state.smart_mastery_page = 0
+    st.session_state.smart_ba_page = 0
     st.session_state.quiz_answers = {}
     st.session_state.quiz_results = {}
     st.session_state.db_quiz_results = {}
