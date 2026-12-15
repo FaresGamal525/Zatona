@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 import db_manager
+from ui.notifications import notify_error, notify_info, notify_success
 from ui.services import analyze_lecture, is_db_connected, load_document_from_db
 from ui.state import reset_lecture
 from ui.styles import show_concepts, show_journey_stepper
@@ -29,10 +30,10 @@ def render_lectures_page(use_mock: bool) -> None:
                 with st.spinner("Analyzing your lecture..."):
                     try:
                         if analyze_lecture(uploaded_file, use_mock=use_mock):
-                            st.success("Lecture processed successfully!")
+                            notify_success("Lecture processed successfully!", toast=True, inline=False)
                             st.rerun()
                     except Exception as exc:
-                        st.error(f"Analysis Error: {exc}")
+                        notify_error("Could not analyze the lecture", exc=exc)
 
     with tab_saved:
         if is_db_connected():
@@ -57,12 +58,12 @@ def render_lectures_page(use_mock: bool) -> None:
                     key="load_saved_doc_btn",
                 ):
                     load_document_from_db(doc_options[selected_doc_label])
-                    st.success("Lecture loaded from PostgreSQL!")
+                    notify_success("Lecture loaded from PostgreSQL!", toast=True, inline=False)
                     st.rerun()
             else:
-                st.info("No saved lectures found in the database yet.")
+                notify_info("No saved lectures found in the database yet.")
         else:
-            st.info("Connect PostgreSQL in Settings to browse saved lectures.")
+            notify_info("Connect PostgreSQL in Settings to browse saved lectures.")
 
     if st.session_state.analysis_done:
         with st.container(border=True):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from ui.notifications import notify_error, notify_success
 from ui.services import analyze_lecture
 from ui.styles import show_concepts
 
@@ -78,14 +79,14 @@ def render_home_page(use_mock: bool) -> None:
             with st.spinner("Extracting PDF content and analyzing concepts..."):
                 try:
                     if analyze_lecture(uploaded_file, use_mock=use_mock):
-                        st.success("Your lecture was analyzed successfully!")
+                        notify_success("Your lecture was analyzed successfully!", toast=True, inline=False)
                         st.rerun()
                 except Exception as exc:
-                    st.error(f"Analysis Error: {exc}")
+                    notify_error("Could not analyze the lecture", exc=exc)
 
     if st.session_state.analysis_done:
         with st.container(border=True):
-            st.success(f"Ready: **{st.session_state.lecture_name}**")
+            notify_success(f"Ready: **{st.session_state.lecture_name}**", title="Lecture Ready")
             with st.grid(2):
                 st.metric("Total Pages", st.session_state.total_pages, border=True)
                 st.metric("Extracted Concepts", len(st.session_state.concepts), border=True)

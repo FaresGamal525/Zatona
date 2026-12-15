@@ -24,6 +24,7 @@ SESSION_DEFAULTS: dict[str, object] = {
     "compiled_pdf_path": None,
     "heatmap_paths": {},
     "analysis_done": False,
+    "zn_toast_queue": [],
 }
 
 

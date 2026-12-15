@@ -9,6 +9,7 @@ import streamlit as st
 import db_manager
 from ai_engine import confidence_priority, sort_by_confidence_priority
 from pdf_slicer import OUTPUTS_DIR, render_heatmap
+from ui.notifications import notify_error, notify_info, notify_success, notify_warning
 from ui.services import compute_concept_error_rates, is_db_connected
 from ui.state import all_quiz_results
 from ui.styles import show_journey_stepper
@@ -114,7 +115,7 @@ def render_smart_review_page() -> None:
     st.caption("See your weak concepts, prioritized mistakes, and visual PDF error heatmap.")
 
     if not st.session_state.analysis_done:
-        st.warning("Please upload and analyze a lecture in Step 1 first.")
+        notify_warning("Please upload and analyze a lecture in Step 1 first.")
         if st.button("← Go to Step 1: My Lectures", type="primary", key="smart_go_step1"):
             st.session_state.page = "My Lectures"
             st.rerun()
@@ -209,9 +210,9 @@ def render_smart_review_page() -> None:
                     st.write(f"**Correct Answer:** {item.get('correct_ans', '')}")
                     st.write(f"**Confidence:** {item.get('confidence', 'N/A')}")
                     if item.get("margin_note"):
-                        st.info(item["margin_note"])
+                        notify_info(item["margin_note"], title="AI Margin Note")
         else:
-            st.info("Complete some questions in Step 2 (Quiz) to see your prioritized review queue.")
+            notify_info("Complete some questions in Step 2 (Quiz) to see your prioritized review queue.")
 
     with tab_heatmap:
         pdf_path = st.session_state.pdf_path
@@ -250,7 +251,7 @@ def render_smart_review_page() -> None:
                         pass
 
                 if not combined_concept_rates:
-                    st.info(
+                    notify_info(
                         "No quiz answers recorded yet — showing default low error rate (green). "
                         "Take a quiz first for an accurate error heatmap!"
                     )
@@ -273,7 +274,7 @@ def render_smart_review_page() -> None:
                 ]
 
                 if not regions:
-                    st.warning("No blocks found on this page to highlight.")
+                    notify_warning("No blocks found on this page to highlight.")
                 else:
                     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
                     stem = Path(pdf_path).stem.replace(" ", "_")
@@ -283,8 +284,9 @@ def render_smart_review_page() -> None:
                             pdf_path, int(selected_page), regions, out_img
                         )
                         st.session_state.heatmap_paths[int(selected_page)] = rendered_path
+                        notify_success(f"Heatmap ready for page {int(selected_page)}.", toast=True, inline=False)
                     except Exception as exc:
-                        st.error(f"Heatmap Error: {exc}")
+                        notify_error("Could not generate the page heatmap", exc=exc)
 
             cached_heatmap = st.session_state.heatmap_paths.get(int(selected_page))
             if cached_heatmap and Path(cached_heatmap).exists():
@@ -294,7 +296,7 @@ def render_smart_review_page() -> None:
                     caption=f"Error Heatmap — Page {int(selected_page)}",
                 )
         else:
-            st.warning("Original PDF file is not available for heatmap rendering.")
+            notify_warning("Original PDF file is not available for heatmap rendering.")
 
     if st.button(
         "Continue to Step 4: Revision Booklet →",

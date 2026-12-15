@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import streamlit as st
 
+from ui.notifications import inject_notification_styles, notify_warning
+
 
 def inject_styles() -> None:
     """Inject FontAwesome and clean layout styles via st.html (never rendered as text)."""
@@ -217,6 +219,7 @@ def inject_styles() -> None:
         </style>
         """
     )
+    inject_notification_styles()
 
 
 def show_journey_stepper() -> None:
@@ -255,7 +258,7 @@ def show_concepts() -> None:
     """Render extracted concepts with summaries, source text, and optional crops."""
     concepts = st.session_state.concepts
     if not concepts:
-        st.warning("No concepts found.")
+        notify_warning("No concepts found.")
         return
 
     st.subheader("Extracted Concepts")

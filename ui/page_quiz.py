@@ -6,6 +6,7 @@ import streamlit as st
 
 import db_manager
 from ai_engine import generate_quiz
+from ui.notifications import notify_error, notify_info, notify_success, notify_warning
 from ui.services import evaluate_quiz_question, is_db_connected
 from ui.state import get_concept_name
 from ui.styles import show_journey_stepper
@@ -27,14 +28,14 @@ def render_quiz_page(use_mock: bool) -> None:
     st.caption("Test your understanding, track your confidence, and get AI explanations.")
 
     if not st.session_state.analysis_done:
-        st.warning("Please upload and analyze a lecture in Step 1 first.")
+        notify_warning("Please upload and analyze a lecture in Step 1 first.")
         if st.button("← Go to Step 1: My Lectures", type="primary", key="quiz_go_step1"):
             st.session_state.page = "My Lectures"
             st.rerun()
         return
 
     if use_mock:
-        st.info("Demo Mode is ON — using sample questions for interface testing.")
+        notify_info("Demo Mode is ON — using sample questions for interface testing.", title="Demo Mode")
 
     if not st.session_state.quiz_generated:
         with st.container(border=True):
@@ -117,10 +118,10 @@ def render_quiz_page(use_mock: bool) -> None:
                         st.session_state.quiz_page = 0
                         st.session_state.quiz_answers = {}
                         st.session_state.quiz_results = {}
-                        st.success("Quiz generated successfully!")
+                        notify_success("Quiz generated successfully!", toast=True, inline=False)
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Quiz Generation Error: {exc}")
+                        notify_error("Could not generate the quiz", exc=exc)
         return
 
     questions = st.session_state.questions
@@ -244,7 +245,7 @@ def render_quiz_page(use_mock: bool) -> None:
                     key=f"check_answer_{index}",
                 ):
                     if selected_answer is None:
-                        st.warning("Please select an answer first.")
+                        notify_warning("Please select an answer first.")
                     else:
                         evaluate_quiz_question(
                             index, question, selected_answer, confidence, use_mock
@@ -253,11 +254,14 @@ def render_quiz_page(use_mock: bool) -> None:
 
             if saved_result:
                 if saved_result["is_correct"]:
-                    st.success("Correct answer!")
+                    notify_success("Correct answer!")
                 else:
-                    st.error(f"Incorrect. Correct answer: **{saved_result['correct_ans']}**")
+                    notify_error(
+                        f"Incorrect. Correct answer: **{saved_result['correct_ans']}**",
+                        title="Incorrect Answer",
+                    )
                 if saved_result.get("margin_note"):
-                    st.info(saved_result["margin_note"])
+                    notify_info(saved_result["margin_note"], title="AI Margin Note")
 
     with st.container(
         horizontal=True,
@@ -298,9 +302,10 @@ def render_quiz_page(use_mock: bool) -> None:
                             )
                             checked_any = True
             if checked_any:
+                notify_success("Page answers checked!", toast=True, inline=False)
                 st.rerun()
             else:
-                st.warning("Select answers for unanswered questions on this page first.")
+                notify_warning("Select answers for unanswered questions on this page first.")
 
         if st.button(
             "Next →",

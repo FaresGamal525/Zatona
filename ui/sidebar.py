@@ -6,6 +6,7 @@ import os
 import streamlit as st
 
 import db_manager
+from ui.notifications import notify_error, notify_success, notify_warning
 from ui.services import is_db_connected
 
 
@@ -109,16 +110,16 @@ def render_sidebar() -> bool:
                     st.session_state.student_id = student_labels[selected_label]
                 else:
                     st.session_state.student_id = None
-                    st.warning("No students found. Initialize DB below.")
+                    notify_warning("No students found. Initialize DB below.")
             else:
                 st.badge("Session Mode (DB Offline)", color="orange")
 
             if st.button("Initialize DB", key="init_db_btn", width="stretch"):
                 try:
                     db_manager.init_db()
-                    st.success("Database initialized from database.sql!")
+                    notify_success("Database initialized from database.sql!", toast=True, inline=False)
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"DB Init Error: {exc}")
+                    notify_error("Could not initialize the database", exc=exc)
 
     return use_mock

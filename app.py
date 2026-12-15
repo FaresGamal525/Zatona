@@ -16,6 +16,7 @@ st.set_page_config(
 
 from ui.state import init_session_state
 from ui.styles import inject_styles
+from ui.notifications import render_toasts
 from ui.sidebar import render_sidebar
 from ui.page_home import render_home_page
 from ui.page_lectures import render_lectures_page
@@ -36,3 +37,4 @@ PAGE_ROUTES = {
 }
 
 PAGE_ROUTES.get(st.session_state.page, PAGE_ROUTES["Home"])()
+render_toasts()

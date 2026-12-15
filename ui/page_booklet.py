@@ -6,6 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 from pdf_slicer import OUTPUTS_DIR
+from ui.notifications import notify_error, notify_success, notify_warning
 from ui.services import build_study_guide_data
 from ui.styles import show_concepts, show_journey_stepper
 
@@ -17,7 +18,7 @@ def render_booklet_page() -> None:
     st.caption("Generate your personalized Arabic RTL PDF study guide with snippets and margin notes.")
 
     if not st.session_state.analysis_done:
-        st.warning("Please upload and analyze a lecture in Step 1 first.")
+        notify_warning("Please upload and analyze a lecture in Step 1 first.")
         if st.button("← Go to Step 1: My Lectures", type="primary", key="booklet_go_step1"):
             st.session_state.page = "My Lectures"
             st.rerun()
@@ -84,11 +85,24 @@ def render_booklet_page() -> None:
                             output_pdf = OUTPUTS_DIR / f"{stem}_study_guide.pdf"
                             compiled_path = compile_study_guide_pdf(data, output_pdf)
                             st.session_state.compiled_pdf_path = str(compiled_path)
-                            st.success(f"Revision Booklet generated: {compiled_path.name}")
+                            notify_success(
+                                f"Revision Booklet generated: **{compiled_path.name}**",
+                                title="Booklet Ready",
+                                toast=True,
+                            )
                         except OSError as exc:
-                            st.error(f"PDF renderer is unavailable on this machine. Details: {exc}")
+                            notify_error(
+                                "PDF renderer is unavailable on this machine",
+                                title="PDF Renderer Unavailable",
+                                exc=exc,
+                                toast=True,
+                            )
                         except Exception as exc:
-                            st.error(f"PDF Compilation Error: {exc}")
+                            notify_error(
+                                "Could not compile the revision booklet PDF",
+                                exc=exc,
+                                toast=True,
+                            )
 
                 compiled_pdf = st.session_state.compiled_pdf_path
                 if compiled_pdf and Path(compiled_pdf).exists():
