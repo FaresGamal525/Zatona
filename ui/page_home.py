@@ -14,25 +14,25 @@ def render_home_page(use_mock: bool) -> None:
         """
         <div style="
             background: linear-gradient(135deg, #1E1B4B 0%, #3730A3 55%, #2563EB 100%);
-            padding: 32px 36px;
-            border-radius: 16px;
-            margin-bottom: 20px;
+            padding: 2.25rem 2.5rem;
+            border-radius: 1.1rem;
+            margin-bottom: 1.4rem;
             box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.25);
         ">
             <div style="
                 display: inline-block;
                 background: rgba(255, 255, 255, 0.16);
                 color: #E0E7FF;
-                padding: 4px 12px;
+                padding: 0.3rem 0.85rem;
                 border-radius: 999px;
-                font-size: 13px;
+                font-size: 0.88rem;
                 font-weight: 600;
-                margin-bottom: 10px;
+                margin-bottom: 0.65rem;
             "><i class="fa-solid fa-sparkles"></i> Adaptive PDF &amp; AI Study Platform</div>
-            <h1 style="color: #FFFFFF; font-size: 32px; font-weight: 800; margin: 0 0 8px 0;">
+            <h1 style="color: #FFFFFF; font-size: 2.15rem; font-weight: 800; margin: 0 0 0.55rem 0;">
                 Welcome to Zatona
             </h1>
-            <p style="color: #E0E7FF; font-size: 15px; margin: 0;">
+            <p style="color: #E0E7FF; font-size: 1.02rem; margin: 0;">
                 Turn any lecture PDF into structured concepts, adaptive quizzes, error heatmaps, and a tailored revision booklet.
             </p>
         </div>

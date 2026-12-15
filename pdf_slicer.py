@@ -31,13 +31,21 @@ _PAGE_NUM_RE = re.compile(
     r"^(?:page\s+\d+(?:\s*(?:/|of)\s*\d+)?|صفحة\s+\d+(?:\s*(?:من|/)\s*\d+)?|[-–—]?\s*\d{1,4}\s*[-–—]?|\d{1,4}\s*/\s*\d{1,4})$",
     re.IGNORECASE,
 )
-_CROP_PADDING_PT = 6.0
+_CROP_PADDING_PT = 12.0
+_NEIGHBOR_TEXT_CLEARANCE_PT = 2.0
 _MIN_IMAGE_DIM_PT = 4.0
 _MIN_IMAGE_SIZE_PT = 12.0
 _MIN_IMAGE_AREA_PT = 144.0
+_IMAGE_TILE_TOUCH_GAP_PT = 2.0
+_IMAGE_MERGE_GAP_PT = 10.0
 _MIN_TABLE_FIGURE_PT = 40.0
+_MIN_DRAWING_ELEM_PT = 2.0
 _MIN_DRAWING_CLUSTER_PT = 25.0
-_DRAWING_MERGE_GAP_PT = 12.0
+_DRAWING_MERGE_GAP_PT = 18.0
+_MAX_STROKE_PAD_PT = 12.0
+_COMPOSITE_VISUAL_GAP_PT = 10.0
+_ATTACHED_LABEL_GAP_PT = 10.0
+_MAX_ATTACHED_LABEL_LEN = 75
 _MAX_TITLE_MERGE_GAP_PT = 28.0
 _PAGE_BG_COVERAGE_RATIO = 0.85
 
@@ -63,6 +71,7 @@ class _RawBlock:
     font_size: float = 0.0
     is_bold: bool = False
     column: int = 0
+    page_y0: float = 0.0
 
 
 def extract_blocks(pdf_path: str | Path) -> tuple[int, list[dict[str, Any]]]:
@@ -95,6 +104,12 @@ def extract_blocks(pdf_path: str | Path) -> tuple[int, list[dict[str, Any]]]:
         PermissionError: If the PDF is password-protected / encrypted.
         PDFExtractionError: If PyMuPDF fails to open or read the PDF file.
     """
+    total_pages, merged_items = _extract_raw_blocks(pdf_path)
+    return total_pages, _serialize_blocks(merged_items)
+
+
+def _extract_raw_blocks(pdf_path: str | Path) -> tuple[int, list[_RawBlock]]:
+    """Internal extraction pipeline returning total_pages and ordered/merged _RawBlock items."""
     path = _validate_pdf_path(pdf_path)
 
     try:
@@ -112,28 +127,34 @@ def extract_blocks(pdf_path: str | Path) -> tuple[int, list[dict[str, Any]]]:
     repeated_edges = _find_repeated_edge_texts(raw_items, total_pages)
     body_font_size = _estimate_body_font_size(raw_items)
 
-    blocks: list[dict[str, Any]] = []
-    pages_grouped = _group_by_page(raw_items, repeated_edges)
-
-    for page_items in pages_grouped:
+    merged_items: list[_RawBlock] = []
+    for page_items in _group_by_page(raw_items, repeated_edges):
         ordered = _order_page_blocks(page_items)
-        merged = _merge_titles_with_paragraphs(ordered, body_font_size)
-        for item in merged:
-            blocks.append(
-                {
-                    "block_index": len(blocks),
-                    "page_num": item.page_num,
-                    "bbox": [
-                        round(item.bbox[0], 2),
-                        round(item.bbox[1], 2),
-                        round(item.bbox[2], 2),
-                        round(item.bbox[3], 2),
-                    ],
-                    "text": item.text,
-                }
-            )
+        for item in _merge_titles_with_paragraphs(ordered, body_font_size):
+            x0, y0, x1, y1 = (round(v, 2) for v in item.bbox)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            merged_items.append(item)
 
-    return total_pages, blocks
+    return total_pages, merged_items
+
+
+def _serialize_blocks(items: list[_RawBlock]) -> list[dict[str, Any]]:
+    """Serialize internal _RawBlock items into the public 4-key block contract."""
+    return [
+        {
+            "block_index": idx,
+            "page_num": item.page_num,
+            "bbox": [
+                round(item.bbox[0], 2),
+                round(item.bbox[1], 2),
+                round(item.bbox[2], 2),
+                round(item.bbox[3], 2),
+            ],
+            "text": item.text,
+        }
+        for idx, item in enumerate(items)
+    ]
 
 
 def crop_block_to_image(
@@ -142,8 +163,10 @@ def crop_block_to_image(
     bbox: Sequence[float],
     output_path: str | Path,
     dpi: int = 200,
+    padding: float = _CROP_PADDING_PT,
+    smart_padding: bool = True,
 ) -> str:
-    """Crop a region from a PDF page with 6pt padding and save it as an image.
+    """Crop a region from a PDF page with safe margin-aware padding and save it as an image.
 
     Args:
         pdf_path: Path to the source PDF file.
@@ -151,13 +174,16 @@ def crop_block_to_image(
         bbox: Bounding box ``[x0, y0, x1, y1]`` in PDF point coordinates.
         output_path: Destination image path (e.g. ``storage/crops/block_0.png``).
         dpi: Output resolution in dots per inch (default ``200``).
+        padding: Base outward padding in PDF points (default ``12.0``).
+        smart_padding: When True, avoid expanding padding into unrelated adjacent
+            text blocks outside ``bbox``.
 
     Returns:
         String path to the saved image file.
 
     Raises:
         TypeError: If arguments have invalid types.
-        ValueError: If ``page_num``, ``bbox``, ``dpi``, or ``output_path`` is invalid.
+        ValueError: If ``page_num``, ``bbox``, ``dpi``, ``padding``, or ``output_path`` is invalid.
         FileNotFoundError: If ``pdf_path`` does not exist.
         IsADirectoryError: If ``pdf_path`` or ``output_path`` is a directory.
         PermissionError: If the PDF is password-protected.
@@ -167,6 +193,7 @@ def crop_block_to_image(
     validated_bbox = _validate_bbox(bbox)
     out_path = _validate_output_path(output_path)
     _validate_positive_dpi(dpi)
+    pad_pt = _validate_non_negative_padding(padding)
 
     try:
         with pymupdf.open(path) as doc:
@@ -174,19 +201,25 @@ def crop_block_to_image(
             page = _get_page_1_based(doc, page_num, path)
             page_rect = page.rect
 
-            x0, y0, x1, y1 = validated_bbox
-            clip_rect = pymupdf.Rect(
-                max(page_rect.x0, x0 - _CROP_PADDING_PT),
-                max(page_rect.y0, y0 - _CROP_PADDING_PT),
-                min(page_rect.x1, x1 + _CROP_PADDING_PT),
-                min(page_rect.y1, y1 + _CROP_PADDING_PT),
+            clamped_target = _clamp_bbox_to_page(validated_bbox, page_rect)
+            if clamped_target is None:
+                raise ValueError(
+                    f"Crop rectangle {validated_bbox} lies outside page {page_num} bounds."
+                )
+
+            clip_rect = _compute_safe_clip_rect(
+                page=page,
+                target_bbox=clamped_target,
+                page_rect=page_rect,
+                padding=pad_pt,
+                smart_padding=smart_padding,
             )
             if clip_rect.is_empty or clip_rect.width <= 0 or clip_rect.height <= 0:
                 raise ValueError(
                     f"Crop rectangle {validated_bbox} lies outside page {page_num} bounds."
                 )
 
-            pixmap = page.get_pixmap(dpi=dpi, clip=clip_rect)
+            pixmap = page.get_pixmap(dpi=dpi, clip=clip_rect, alpha=False)
             pixmap.save(str(out_path))
     except (PermissionError, ValueError, TypeError, PDFExtractionError):
         raise
@@ -322,6 +355,12 @@ def _collect_all_pages(doc: pymupdf.Document, path: Path) -> list[_RawBlock]:
                 table_bboxes,
                 [(tb.bbox, tb.text) for tb in text_blocks],
             )
+            image_blocks, drawing_blocks = _merge_composite_visual_blocks(
+                image_blocks,
+                drawing_blocks,
+                text_blocks,
+                page.rect,
+            )
         except Exception as exc:
             raise PDFExtractionError(
                 f"Failed to extract blocks from page {page_num} of '{path}': {exc}"
@@ -331,6 +370,9 @@ def _collect_all_pages(doc: pymupdf.Document, path: Path) -> list[_RawBlock]:
         all_items.extend(text_blocks)
         all_items.extend(image_blocks)
         all_items.extend(drawing_blocks)
+        page_y0 = float(page.rect.y0)
+        for item in (table_blocks + text_blocks + image_blocks + drawing_blocks):
+            item.page_y0 = page_y0
 
     return all_items
 
@@ -343,15 +385,38 @@ def _extract_table_blocks(
 ) -> list[_RawBlock]:
     """Extract multi-row/multi-column tables via PyMuPDF's find_tables."""
     tables_out: list[_RawBlock] = []
-    finder = page.find_tables()
+    orig_cropbox = page.cropbox
+    orig_rotation = page.rotation
+    rot_matrix = page.rotation_matrix
+    display_rect = page.rect
 
-    for table in finder.tables:
+    try:
+        # PyMuPDF's find_tables() resets CropBox to MediaBox on rotated pages and
+        # may miss rotated tables; normalize rotation temporarily and map back.
+        if orig_rotation != 0:
+            page.set_rotation(0)
+            page.set_cropbox(orig_cropbox)
+        finder = page.find_tables()
+        extracted_tables = list(finder.tables)
+    finally:
+        if orig_rotation != 0:
+            page.set_rotation(orig_rotation)
+        if page.cropbox != orig_cropbox:
+            page.set_cropbox(orig_cropbox)
+
+    for table in extracted_tables:
         if table.row_count < 2 or table.col_count < 2:
             continue
 
-        x0, y0, x1, y1 = (float(v) for v in table.bbox)
-        if x1 <= x0 or y1 <= y0:
+        raw_coords = tuple(float(v) for v in table.bbox)
+        transformed = _transform_bbox(
+            (raw_coords[0], raw_coords[1], raw_coords[2], raw_coords[3]),
+            rot_matrix,
+        )
+        clamped = _clamp_bbox_to_page(transformed, display_rect)
+        if clamped is None:
             continue
+        x0, y0, x1, y1 = clamped
 
         rows = table.extract()
         formatted_rows: list[str] = []
@@ -388,15 +453,18 @@ def _extract_text_blocks(
     """Extract text blocks with dominant font size and bold metadata."""
     text_out: list[_RawBlock] = []
     page_dict = page.get_text("dict", sort=True)
+    rot_matrix = page.rotation_matrix
 
     for block in page_dict.get("blocks", []):
         if block.get("type") != 0:
             continue
 
         raw_bbox = tuple(float(v) for v in block["bbox"])
-        bbox = _clamp_bbox_to_page(
-            (raw_bbox[0], raw_bbox[1], raw_bbox[2], raw_bbox[3]), page.rect
+        transformed = _transform_bbox(
+            (raw_bbox[0], raw_bbox[1], raw_bbox[2], raw_bbox[3]),
+            rot_matrix,
         )
+        bbox = _clamp_bbox_to_page(transformed, page.rect)
         if bbox is None:
             continue
 
@@ -466,6 +534,7 @@ def _extract_image_blocks(
     images_out: list[_RawBlock] = []
     seen_bboxes: list[tuple[float, float, float, float]] = []
     seen_xref_boxes: set[tuple[int, tuple[float, float, float, float]]] = set()
+    rot_matrix = page.rotation_matrix
 
     candidates: list[tuple[int, tuple[float, float, float, float]]] = []
     for info in page.get_image_info(xrefs=True):
@@ -493,25 +562,14 @@ def _extract_image_blocks(
             )
 
     for xref, raw_coords in candidates:
-        bbox = _clamp_bbox_to_page(raw_coords, page.rect)
+        transformed = _transform_bbox(raw_coords, rot_matrix)
+        bbox = _clamp_bbox_to_page(transformed, page.rect)
         if bbox is None:
             continue
 
         width = bbox[2] - bbox[0]
         height = bbox[3] - bbox[1]
-        if width < _MIN_IMAGE_DIM_PT or height < _MIN_IMAGE_DIM_PT:
-            continue
-        if (width < _MIN_IMAGE_SIZE_PT and height < _MIN_IMAGE_SIZE_PT) or (
-            width * height < _MIN_IMAGE_AREA_PT
-        ):
-            continue
-
-        # Only skip tiny icon-sized images inside tables; keep real figures.
-        if (
-            width < _MIN_TABLE_FIGURE_PT
-            and height < _MIN_TABLE_FIGURE_PT
-            and any(_overlap_ratio(bbox, tb) >= 0.5 for tb in table_bboxes)
-        ):
+        if width < 1.0 or height < 1.0:
             continue
 
         rounded_key = (
@@ -526,12 +584,48 @@ def _extract_image_blocks(
         if xref > 0:
             seen_xref_boxes.add(rounded_key)
         seen_bboxes.append(bbox)
+
+    if not seen_bboxes:
+        return []
+
+    # Merge touching/sliced raster strips before filtering tiny standalone icons.
+    tile_clusters = _cluster_rects(seen_bboxes, _IMAGE_TILE_TOUCH_GAP_PT)
+    significant_rects: list[tuple[float, float, float, float]] = []
+    for tile_bbox, _ in tile_clusters:
+        clamped = _clamp_bbox_to_page(tile_bbox, page.rect)
+        if clamped is None:
+            continue
+        width = clamped[2] - clamped[0]
+        height = clamped[3] - clamped[1]
+        if width < _MIN_IMAGE_DIM_PT or height < _MIN_IMAGE_DIM_PT:
+            continue
+        if (width < _MIN_IMAGE_SIZE_PT and height < _MIN_IMAGE_SIZE_PT) or (
+            width * height < _MIN_IMAGE_AREA_PT
+        ):
+            continue
+        # Only skip tiny icon-sized images inside tables; keep real figures.
+        if (
+            width < _MIN_TABLE_FIGURE_PT
+            and height < _MIN_TABLE_FIGURE_PT
+            and any(_overlap_ratio(clamped, tb) >= 0.5 for tb in table_bboxes)
+        ):
+            continue
+        significant_rects.append(clamped)
+
+    if not significant_rects:
+        return []
+
+    merged_image_clusters = _cluster_rects(significant_rects, _IMAGE_MERGE_GAP_PT)
+    for merged_bbox, _ in merged_image_clusters:
+        clamped_bbox = _clamp_bbox_to_page(merged_bbox, page.rect)
+        if clamped_bbox is None:
+            continue
         images_out.append(
             _RawBlock(
                 page_num=page_num,
                 page_height=page_height,
                 page_width=page_width,
-                bbox=bbox,
+                bbox=clamped_bbox,
                 text="[Image]",
                 kind="image",
             )
@@ -550,10 +644,13 @@ def _extract_drawing_blocks(
 ) -> list[_RawBlock]:
     """Cluster standalone vector drawings into diagram blocks, ignoring rules/boxes."""
     candidate_rects: list[tuple[float, float, float, float]] = []
+    spanning_rules: list[tuple[float, float, float, float]] = []
     expanded_tables = [_expand_bbox(tb, 4.0) for tb in table_bboxes]
     page_rect = page.rect
+    rot_matrix = page.rotation_matrix
     text_bboxes = [tb for tb, _ in text_items]
     dense_text_bboxes = [tb for tb, txt in text_items if len(txt) > 50]
+    very_dense_text_bboxes = [tb for tb, txt in text_items if len(txt) > 120]
 
     for drawing in page.get_drawings():
         rect = drawing.get("rect")
@@ -561,26 +658,32 @@ def _extract_drawing_blocks(
             continue
 
         raw_bbox = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
+        # PyMuPDF drawing["rect"] follows the path centerline; expand stroked paths
+        # by half stroke width (min 0.5pt) so borders and 0-height/width lines survive.
+        if drawing.get("color") is not None:
+            stroke_w = float(drawing.get("width") or 0.0)
+            half_stroke = min(max(stroke_w / 2.0, 0.5), _MAX_STROKE_PAD_PT)
+            raw_bbox = _expand_bbox(raw_bbox, half_stroke)
+
+        transformed = _transform_bbox(raw_bbox, rot_matrix)
         items = drawing.get("items", [])
 
-        # Skip full-page background fills/borders that often start at negative coordinates.
+        # Skip full-page background fills/borders (including rounded frames).
         if (
-            len(items) <= 4
-            and (raw_bbox[2] - raw_bbox[0]) >= page_width * _PAGE_BG_COVERAGE_RATIO
-            and (raw_bbox[3] - raw_bbox[1]) >= page_height * _PAGE_BG_COVERAGE_RATIO
+            len(items) <= 16
+            and (transformed[2] - transformed[0]) >= page_width * _PAGE_BG_COVERAGE_RATIO
+            and (transformed[3] - transformed[1]) >= page_height * _PAGE_BG_COVERAGE_RATIO
         ):
             continue
 
         # Clamp drawings that slightly overflow the page edge, and drop off-page ones.
-        bbox = _clamp_bbox_to_page(raw_bbox, page_rect)
+        bbox = _clamp_bbox_to_page(transformed, page_rect)
         if bbox is None:
             continue
 
         width = bbox[2] - bbox[0]
         height = bbox[3] - bbox[1]
-        if width < 4.0 and height < 4.0:
-            continue
-        if width < 12.0 and height < 12.0:
+        if width < _MIN_DRAWING_ELEM_PT and height < _MIN_DRAWING_ELEM_PT:
             continue
 
         if any(_overlap_ratio(bbox, tb) >= 0.5 for tb in expanded_tables):
@@ -590,12 +693,30 @@ def _extract_drawing_blocks(
         if height <= 28.0 and any(_overlap_ratio(bbox, tb) >= 0.7 for tb in text_bboxes):
             continue
 
-        if len(items) <= 20 and any(
+        is_fill_only = drawing.get("fill") is not None and drawing.get("color") is None
+        if is_fill_only and len(items) <= 20 and any(
             _overlap_ratio(tb, bbox) >= 0.5 for tb in dense_text_bboxes
         ):
             continue
+        if len(items) <= 4 and any(
+            _overlap_ratio(tb, bbox) >= 0.5 for tb in very_dense_text_bboxes
+        ):
+            continue
 
-        candidate_rects.append(bbox)
+        is_spanning_rule = len(items) <= 2 and (
+            (height <= 4.0 and width >= page_width * 0.65)
+            or (width <= 4.0 and height >= page_height * 0.65)
+        )
+        if is_spanning_rule:
+            spanning_rules.append(bbox)
+        else:
+            candidate_rects.append(bbox)
+
+    # Keep page-spanning rules only if they directly touch/connect to another drawing
+    # element (e.g., a wide chart axis), avoiding isolated header/footer divider rules.
+    for rule_bbox in spanning_rules:
+        if any(_rects_near(rule_bbox, other, 4.0) for other in candidate_rects):
+            candidate_rects.append(rule_bbox)
 
     if not candidate_rects:
         return []
@@ -608,7 +729,7 @@ def _extract_drawing_blocks(
         if width < _MIN_DRAWING_CLUSTER_PT or height < _MIN_DRAWING_CLUSTER_PT:
             continue
         if (
-            count <= 2
+            count <= 3
             and width >= page_width * _PAGE_BG_COVERAGE_RATIO
             and height >= page_height * _PAGE_BG_COVERAGE_RATIO
         ):
@@ -635,6 +756,271 @@ def _extract_drawing_blocks(
         )
 
     return drawings_out
+
+
+def _merge_composite_visual_blocks(
+    image_blocks: list[_RawBlock],
+    drawing_blocks: list[_RawBlock],
+    text_blocks: list[_RawBlock],
+    page_rect: pymupdf.Rect,
+) -> tuple[list[_RawBlock], list[_RawBlock]]:
+    """Merge overlapping/adjacent image+drawing figures and attach diagram/axis labels."""
+    visual_pool: list[_RawBlock] = [*image_blocks, *drawing_blocks]
+    if not visual_pool:
+        return [], []
+
+    # Connected-component merge across both images and drawings so an intermediate
+    # drawing bridges adjacent images into a single unified figure.
+    merged_visuals: list[_RawBlock] = []
+    while visual_pool:
+        seed = visual_pool.pop(0)
+        cur_bbox = seed.bbox
+        has_image = seed.kind == "image"
+        changed = True
+        while changed:
+            changed = False
+            remaining: list[_RawBlock] = []
+            for other in visual_pool:
+                if _rects_near(cur_bbox, other.bbox, _COMPOSITE_VISUAL_GAP_PT):
+                    cur_bbox = _union_bbox(cur_bbox, other.bbox)
+                    has_image = has_image or (other.kind == "image")
+                    changed = True
+                else:
+                    remaining.append(other)
+            visual_pool = remaining
+
+        clamped = _clamp_bbox_to_page(cur_bbox, page_rect) or cur_bbox
+        merged_visuals.append(
+            _RawBlock(
+                page_num=seed.page_num,
+                page_height=seed.page_height,
+                page_width=seed.page_width,
+                bbox=clamped,
+                text="[Image]" if has_image else "[Drawing]",
+                kind="image" if has_image else "drawing",
+                page_y0=seed.page_y0,
+            )
+        )
+
+    body_sizes = [
+        tb.font_size for tb in text_blocks if tb.font_size > 0 and len(tb.text.strip()) > 30
+    ]
+    page_body_size = float(median(body_sizes)) if body_sizes else 12.0
+
+    def _is_attachable_label(
+        tb: _RawBlock, cur_bbox: tuple[float, float, float, float]
+    ) -> bool:
+        txt = tb.text.strip()
+        if not txt or len(txt) > _MAX_ATTACHED_LABEL_LEN:
+            return False
+
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        newline_count = len(lines) - 1
+        max_line_len = max((len(ln) for ln in lines), default=0)
+        is_tick_column = newline_count >= 1 and newline_count <= 12 and max_line_len <= 18
+        if newline_count > 1 and not is_tick_column:
+            return False
+
+        lower = txt.lower()
+        is_caption = lower.startswith(
+            ("fig", "figure", "chart", "diagram", "graph", "source:", "note:", "شكل", "رسم")
+        )
+        overlaps_vis = _overlap_ratio(tb.bbox, cur_bbox) > 0.0
+
+        if not overlaps_vis and not is_caption:
+            if txt.endswith((".", "!", "?", "؟")):
+                return False
+            if tb.is_bold and (
+                len(txt) > 30 or (tb.font_size >= page_body_size + 2.0 and tb.font_size > 0)
+            ):
+                return False
+
+        if not _rects_near(cur_bbox, tb.bbox, _ATTACHED_LABEL_GAP_PT):
+            return False
+
+        horiz_overlap = min(cur_bbox[2], tb.bbox[2]) - max(cur_bbox[0], tb.bbox[0])
+        vert_overlap = min(cur_bbox[3], tb.bbox[3]) - max(cur_bbox[1], tb.bbox[1])
+        if not (horiz_overlap > 0 or vert_overlap > 0 or overlaps_vis):
+            return False
+
+        if not overlaps_vis and not is_caption and not is_tick_column:
+            # Require closer proximity for medium-length non-caption labels.
+            if not _rects_near(cur_bbox, tb.bbox, 6.0) and len(txt) > 35:
+                return False
+
+        return True
+
+    enriched_images: list[_RawBlock] = []
+    enriched_drawings: list[_RawBlock] = []
+    for vis in merged_visuals:
+        cur_bbox = vis.bbox
+        attached_indices: set[int] = set()
+        changed = True
+        while changed:
+            changed = False
+            for idx, tb in enumerate(text_blocks):
+                if idx in attached_indices:
+                    continue
+                if _is_attachable_label(tb, cur_bbox):
+                    cur_bbox = _union_bbox(cur_bbox, tb.bbox)
+                    attached_indices.add(idx)
+                    changed = True
+
+        clamped = _clamp_bbox_to_page(cur_bbox, page_rect) or cur_bbox
+        enriched_block = _RawBlock(
+            page_num=vis.page_num,
+            page_height=vis.page_height,
+            page_width=vis.page_width,
+            bbox=clamped,
+            text=vis.text,
+            kind=vis.kind,
+            page_y0=vis.page_y0,
+        )
+        if vis.kind == "image":
+            enriched_images.append(enriched_block)
+        else:
+            enriched_drawings.append(enriched_block)
+
+    return enriched_images, enriched_drawings
+
+
+def _compute_safe_clip_rect(
+    page: pymupdf.Page,
+    target_bbox: tuple[float, float, float, float],
+    page_rect: pymupdf.Rect,
+    padding: float,
+    smart_padding: bool,
+) -> pymupdf.Rect:
+    """Compute a padded clip Rect within page bounds, avoiding external text lines."""
+    x0, y0, x1, y1 = target_bbox
+    pad_left = padding
+    pad_top = padding
+    pad_right = padding
+    pad_bottom = padding
+
+    if smart_padding and padding > 0.0:
+        text_boxes = _get_external_text_bboxes(page, target_bbox)
+
+        # Pass 1: Constrain sides directly facing adjacent external text lines.
+        for tx0, ty0, tx1, ty1 in text_boxes:
+            direct_horiz = min(x1, tx1) > max(x0, tx0)
+            direct_vert = min(y1, ty1) > max(y0, ty0)
+            center_x = (tx0 + tx1) / 2.0
+            center_y = (ty0 + ty1) / 2.0
+
+            if direct_horiz:
+                if ty1 <= y0 and (y0 - ty1) < pad_top + _NEIGHBOR_TEXT_CLEARANCE_PT:
+                    pad_top = min(
+                        pad_top, max(0.0, (y0 - ty1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                    )
+                elif ty1 > y0 and center_y < y0:
+                    pad_top = 0.0
+                if ty0 >= y1 and (ty0 - y1) < pad_bottom + _NEIGHBOR_TEXT_CLEARANCE_PT:
+                    pad_bottom = min(
+                        pad_bottom, max(0.0, (ty0 - y1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                    )
+                elif ty0 < y1 and center_y > y1:
+                    pad_bottom = 0.0
+
+            if direct_vert:
+                if tx1 <= x0 and (x0 - tx1) < pad_left + _NEIGHBOR_TEXT_CLEARANCE_PT:
+                    pad_left = min(
+                        pad_left, max(0.0, (x0 - tx1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                    )
+                elif tx1 > x0 and center_x < x0:
+                    pad_left = 0.0
+                if tx0 >= x1 and (tx0 - x1) < pad_right + _NEIGHBOR_TEXT_CLEARANCE_PT:
+                    pad_right = min(
+                        pad_right, max(0.0, (tx0 - x1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                    )
+                elif tx0 < x1 and center_x > x1:
+                    pad_right = 0.0
+
+        # Pass 2: Resolve any remaining diagonal corner intersections with minimal trim.
+        for tx0, ty0, tx1, ty1 in text_boxes:
+            cur_x0 = x0 - pad_left
+            cur_y0 = y0 - pad_top
+            cur_x1 = x1 + pad_right
+            cur_y1 = y1 + pad_bottom
+            if not (
+                min(cur_x1, tx1) > max(cur_x0, tx0)
+                and min(cur_y1, ty1) > max(cur_y0, ty0)
+            ):
+                continue
+
+            options: list[tuple[float, str, float]] = []
+            if tx1 <= x0:
+                new_p = max(0.0, (x0 - tx1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                options.append((pad_left - new_p, "left", new_p))
+            elif tx0 >= x1:
+                new_p = max(0.0, (tx0 - x1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                options.append((pad_right - new_p, "right", new_p))
+
+            if ty1 <= y0:
+                new_p = max(0.0, (y0 - ty1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                options.append((pad_top - new_p, "top", new_p))
+            elif ty0 >= y1:
+                new_p = max(0.0, (ty0 - y1) - _NEIGHBOR_TEXT_CLEARANCE_PT)
+                options.append((pad_bottom - new_p, "bottom", new_p))
+
+            if options:
+                _, side, new_p = min(options, key=lambda opt: opt[0])
+                if side == "left":
+                    pad_left = min(pad_left, new_p)
+                elif side == "right":
+                    pad_right = min(pad_right, new_p)
+                elif side == "top":
+                    pad_top = min(pad_top, new_p)
+                else:
+                    pad_bottom = min(pad_bottom, new_p)
+
+    return pymupdf.Rect(
+        max(float(page_rect.x0), x0 - pad_left),
+        max(float(page_rect.y0), y0 - pad_top),
+        min(float(page_rect.x1), x1 + pad_right),
+        min(float(page_rect.y1), y1 + pad_bottom),
+    )
+
+
+def _get_external_text_bboxes(
+    page: pymupdf.Page,
+    target_bbox: tuple[float, float, float, float],
+) -> list[tuple[float, float, float, float]]:
+    """Return text line bboxes on ``page`` that lie outside ``target_bbox``."""
+    external: list[tuple[float, float, float, float]] = []
+    page_dict = page.get_text("dict", sort=False)
+    rot_matrix = page.rotation_matrix
+    for block in page_dict.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            raw = line.get("bbox")
+            if not raw or len(raw) != 4:
+                continue
+            line_text = "".join(
+                span.get("text", "") for span in line.get("spans", [])
+            ).strip()
+            if not line_text:
+                continue
+            lb = _transform_bbox(
+                (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])),
+                rot_matrix,
+            )
+            if lb[2] <= lb[0] or lb[3] <= lb[1]:
+                continue
+            if _overlap_ratio(lb, target_bbox) >= 0.2:
+                continue
+            external.append(lb)
+    return external
+
+
+def _transform_bbox(
+    bbox: tuple[float, float, float, float],
+    matrix: pymupdf.Matrix,
+) -> tuple[float, float, float, float]:
+    """Transform a bounding box by ``matrix`` (e.g. ``page.rotation_matrix``)."""
+    rect = (pymupdf.Rect(bbox) * matrix).normalize()
+    return (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
 
 
 def _clamp_bbox_to_page(
@@ -758,7 +1144,7 @@ def _find_repeated_edge_texts(
         if item.kind != "text" or item.page_height <= 0:
             continue
         _, y0, _, y1 = item.bbox
-        zone = _edge_zone_name(y0, y1, item.page_height, _EDGE_ZONE_RATIO)
+        zone = _edge_zone_name(y0, y1, item.page_height, _EDGE_ZONE_RATIO, item.page_y0)
         if zone is not None:
             page_edge_entries.setdefault(item.page_num, set()).add(
                 (zone, _normalize_edge_text(item.text))
@@ -781,7 +1167,7 @@ def _group_by_page(
     for item in raw_items:
         _, y0, _, y1 = item.bbox
         if _is_header_or_footer(
-            y0, y1, item.page_height, item.text, item.kind, repeated_edges
+            y0, y1, item.page_height, item.text, item.kind, repeated_edges, item.page_y0
         ):
             continue
         by_page.setdefault(item.page_num, []).append(item)
@@ -935,31 +1321,34 @@ def _is_header_or_footer(
     text: str,
     kind: str,
     repeated_edges: set[tuple[str, str]],
+    page_y0: float = 0.0,
 ) -> bool:
     """Return True if a text block is a repeated edge header/footer or page number."""
     if kind != "text" or page_height <= 0:
         return False
 
-    zone = _edge_zone_name(y0, y1, page_height, _EDGE_ZONE_RATIO)
+    zone = _edge_zone_name(y0, y1, page_height, _EDGE_ZONE_RATIO, page_y0)
     if zone is None:
         return False
 
     if (zone, _normalize_edge_text(text)) in repeated_edges:
         return True
 
-    if _edge_zone_name(y0, y1, page_height, _OUTER_MARGIN_RATIO) is not None:
+    if _edge_zone_name(y0, y1, page_height, _OUTER_MARGIN_RATIO, page_y0) is not None:
         return bool(_PAGE_NUM_RE.match(" ".join(text.split())))
 
     return False
 
 
 def _edge_zone_name(
-    y0: float, y1: float, page_height: float, ratio: float
+    y0: float, y1: float, page_height: float, ratio: float, page_y0: float = 0.0
 ) -> str | None:
     """Return 'top', 'bottom', or None depending on whether a block is inside the edge band."""
-    if y1 <= page_height * ratio:
+    rel_y0 = y0 - page_y0
+    rel_y1 = y1 - page_y0
+    if rel_y1 <= page_height * ratio:
         return "top"
-    if y0 >= page_height * (1.0 - ratio):
+    if rel_y0 >= page_height * (1.0 - ratio):
         return "bottom"
     return None
 
@@ -1051,6 +1440,18 @@ def _validate_positive_dpi(dpi: int) -> None:
     """Validate that DPI is a positive integer."""
     if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi <= 0:
         raise ValueError(f"dpi must be a positive integer, got {dpi!r}.")
+
+
+def _validate_non_negative_padding(padding: float) -> float:
+    """Validate that padding is a finite non-negative number."""
+    if isinstance(padding, bool) or not isinstance(padding, (int, float)):
+        raise TypeError(
+            f"padding must be numeric, got {type(padding).__name__}."
+        )
+    pad_f = float(padding)
+    if pad_f < 0:
+        raise ValueError(f"padding must be non-negative, got {padding!r}.")
+    return pad_f
 
 
 def _validate_regions(
@@ -1157,34 +1558,6 @@ def _unique_output_path(
     return candidate
 
 
-def _get_table_bboxes_by_page(
-    pdf_path: Path,
-) -> dict[int, list[tuple[float, float, float, float]]]:
-    """Return detected table bounding boxes grouped by 1-based page number."""
-    by_page: dict[int, list[tuple[float, float, float, float]]] = {}
-    with pymupdf.open(pdf_path) as doc:
-        for idx, page in enumerate(doc):
-            page_num = idx + 1
-            tables = _extract_table_blocks(
-                page, page_num, float(page.rect.height), float(page.rect.width)
-            )
-            if tables:
-                by_page[page_num] = [t.bbox for t in tables]
-    return by_page
-
-
-def _is_table_block(
-    blk: dict[str, Any],
-    page_table_bboxes: list[tuple[float, float, float, float]],
-) -> bool:
-    """Return True if an extracted block corresponds to a table on its page."""
-    if blk["text"] in {"[Image]", "[Drawing]"} or not page_table_bboxes:
-        return False
-    bb = blk["bbox"]
-    blk_rect = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
-    return any(_bbox_iou(blk_rect, tb) >= 0.85 for tb in page_table_bboxes)
-
-
 def process_uploaded_pdf(
     pdf_path: str | Path,
     crops_dir: str | Path = CROPS_DIR,
@@ -1193,27 +1566,32 @@ def process_uploaded_pdf(
     """Run extraction, crop all detected images, drawings, and tables, and render heatmap."""
     source = Path(pdf_path)
     stem = _sanitize_file_stem(source)
-    total_pages, extracted_blocks = extract_blocks(source)
-    table_bboxes_by_page = _get_table_bboxes_by_page(source)
+    total_pages, raw_blocks = _extract_raw_blocks(source)
+    extracted_blocks = _serialize_blocks(raw_blocks)
 
     images_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     drawings_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     tables_per_page: dict[int, int] = {p: 0 for p in range(1, total_pages + 1)}
     blocks_to_crop: list[tuple[dict[str, Any], str]] = []
 
-    for blk in extracted_blocks:
-        pno = blk["page_num"]
-        if blk["text"] == "[Image]":
+    kind_to_tag = {
+        "image": "img",
+        "drawing": "draw",
+        "table": "table",
+    }
+    for raw_item, blk in zip(raw_blocks, extracted_blocks):
+        pno = raw_item.page_num
+        if raw_item.kind == "image":
             images_per_page[pno] += 1
-            blocks_to_crop.append((blk, "img"))
-        elif blk["text"] == "[Drawing]":
+        elif raw_item.kind == "drawing":
             drawings_per_page[pno] += 1
-            blocks_to_crop.append((blk, "draw"))
-        elif _is_table_block(blk, table_bboxes_by_page.get(pno, [])):
+        elif raw_item.kind == "table":
             tables_per_page[pno] += 1
-            blocks_to_crop.append((blk, "table"))
 
-    warnings = _diagnose_unplaceable_images(source, extracted_blocks)
+        if raw_item.kind in kind_to_tag:
+            blocks_to_crop.append((blk, kind_to_tag[raw_item.kind]))
+
+    warnings = _diagnose_unplaceable_images(source, raw_blocks)
 
     if not blocks_to_crop and extracted_blocks:
         blocks_to_crop.append((extracted_blocks[0], "block"))
@@ -1225,14 +1603,30 @@ def process_uploaded_pdf(
             stem,
             f"p{blk['page_num']}_{kind_tag}_{blk['block_index']}",
         )
-        crop_paths.append(
-            crop_block_to_image(
-                source,
-                blk["page_num"],
-                blk["bbox"],
-                crop_dest,
+        try:
+            crop_paths.append(
+                crop_block_to_image(
+                    source,
+                    blk["page_num"],
+                    blk["bbox"],
+                    crop_dest,
+                )
             )
-        )
+        except (
+            FileNotFoundError,
+            IsADirectoryError,
+            PermissionError,
+            ValueError,
+            TypeError,
+            PDFExtractionError,
+            OSError,
+        ) as exc:
+            msg = (
+                f"Failed to crop {kind_tag} block {blk['block_index']} "
+                f"on page {blk['page_num']}: {exc}"
+            )
+            logger.warning(msg)
+            warnings.append(msg)
 
     heatmap_file: str | None = None
     if extracted_blocks:
@@ -1274,12 +1668,12 @@ def process_uploaded_pdf(
 
 
 def _diagnose_unplaceable_images(
-    pdf_path: Path, extracted_blocks: list[dict[str, Any]]
+    pdf_path: Path, raw_blocks: list[_RawBlock]
 ) -> list[str]:
     """Detect pages whose /Resources list images but content streams fail to decode."""
     warnings: list[str] = []
     extracted_img_pages = {
-        b["page_num"] for b in extracted_blocks if b["text"] == "[Image]"
+        item.page_num for item in raw_blocks if item.kind == "image"
     }
     try:
         with pymupdf.open(pdf_path) as doc:
@@ -1288,12 +1682,16 @@ def _diagnose_unplaceable_images(
                 res_images = page.get_images(full=True)
                 if res_images and page_num not in extracted_img_pages:
                     if len(page.read_contents()) == 0:
-                        warnings.append(
+                        msg = (
                             f"Page {page_num}: /Resources lists {len(res_images)} image(s), "
                             "but the page content stream is empty or corrupted (cannot be decoded/placed)."
                         )
-    except Exception:
-        pass
+                        logger.warning(msg)
+                        warnings.append(msg)
+    except (pymupdf.FileDataError, RuntimeError, OSError, ValueError) as exc:
+        msg = f"Could not inspect unplaceable image resources in '{pdf_path}': {exc}"
+        logger.warning(msg)
+        warnings.append(msg)
     return warnings
 
 

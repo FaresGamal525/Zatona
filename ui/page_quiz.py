@@ -59,7 +59,7 @@ def render_quiz_page(use_mock: bool) -> None:
                     try:
                         questions = generate_quiz(
                             st.session_state.concepts,
-                            per_concept=5,
+                            per_concept=10,
                             use_mock=use_mock,
                         )
 
@@ -124,15 +124,27 @@ def render_quiz_page(use_mock: bool) -> None:
         return
 
     questions = st.session_state.questions
-    questions_per_page = 10
     total_questions = len(questions)
-    total_quiz_pages = max(1, (total_questions + questions_per_page - 1) // questions_per_page)
 
+    # Group questions by concept so each page displays one concept's questions
+    grouped_indices: dict[object, list[int]] = {}
+    concept_order: list[object] = []
+    for idx, q in enumerate(questions):
+        cid = q.get("concept_id")
+        if cid not in grouped_indices:
+            grouped_indices[cid] = []
+            concept_order.append(cid)
+        grouped_indices[cid].append(idx)
+
+    concept_pages: list[tuple[str, list[int]]] = [
+        (get_concept_name(cid), grouped_indices[cid]) for cid in concept_order
+    ] or [("Quiz", [])]
+
+    total_quiz_pages = len(concept_pages)
     current_page = max(0, min(int(st.session_state.quiz_page), total_quiz_pages - 1))
     st.session_state.quiz_page = current_page
 
-    start_idx = current_page * questions_per_page
-    end_idx = min(start_idx + questions_per_page, total_questions)
+    current_concept_name, page_indices = concept_pages[current_page]
 
     answered_count = sum(
         1
@@ -147,7 +159,7 @@ def render_quiz_page(use_mock: bool) -> None:
 
     with st.grid(4):
         st.metric("Questions", total_questions, border=True)
-        st.metric("Page", f"{current_page + 1} / {total_quiz_pages}", border=True)
+        st.metric("Concept", f"{current_page + 1} / {total_quiz_pages}", border=True)
         st.metric("Answered", f"{answered_count} / {total_questions}", border=True)
         st.metric(
             "Score",
@@ -158,9 +170,10 @@ def render_quiz_page(use_mock: bool) -> None:
     if total_questions > 0:
         st.progress(min(1.0, answered_count / total_questions))
 
-    st.caption(f"Showing questions {start_idx + 1}–{end_idx} of {total_questions}")
+    st.subheader(f"Concept {current_page + 1} of {total_quiz_pages}: {current_concept_name}")
+    st.caption(f"Showing {len(page_indices)} questions for this concept")
 
-    for index in range(start_idx, end_idx):
+    for pos_in_concept, index in enumerate(page_indices, start=1):
         question = questions[index]
         saved_result = st.session_state.quiz_results.get(index)
         saved_choice = st.session_state.quiz_answers.get(index, {})
@@ -268,7 +281,7 @@ def render_quiz_page(use_mock: bool) -> None:
         ):
             checked_any = False
             with st.spinner("Checking your answers..."):
-                for idx in range(start_idx, end_idx):
+                for idx in page_indices:
                     if idx in st.session_state.quiz_results:
                         continue
                     choice = st.session_state.quiz_answers.get(idx)
